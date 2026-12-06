@@ -89,6 +89,15 @@ export type Dashboard = {
   monitor: { running: boolean; lastTickAt: string | null; lastError: string | null; managedLegs: number };
 };
 
+export type CompareTrade = {
+  date: string; symbol: string; optionType: "CE" | "PE"; strike: number; level: "PDL" | "P4HL"; levelPrice: number; breakdownTime: string; signalTime: string;
+  entryTime: string; entry: number; stop: number; target: number; exitTime: string; exit: number; exitReason: string; netPnl: number; rMultiple: number;
+};
+export type CompareResult = {
+  underlying: string; days: string[]; contracts: number; assumptions: string[];
+  rules: Array<{ key: string; name: string; description: string; signals: number; skipped: Record<string, number>; trades: CompareTrade[];
+    stats: { trades: number; wins: number; losses: number; winRate: number; netPnl: number; averageR: number; profitFactor: number | null; best: number; worst: number } }>;
+};
 export type BacktestResult = {
   underlying: string; contracts: number; days: string[]; breakdowns: number; confirmedSetups: number;
   skipped: Array<{ date: string; symbol: string; reason: string }>; trades: JournalEntry[]; performance: Performance; assumptions: string[];

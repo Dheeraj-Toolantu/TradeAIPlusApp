@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, istDateTime, istTime, num, pnlTone, signedInr, type BacktestResult, type Dashboard, type GroupStats, type JournalEntry, type Performance, nativeApp } from "../api";
+import { api, istDateTime, istTime, num, pnlTone, signedInr, type BacktestResult, type CompareResult, type Dashboard, type GroupStats, type JournalEntry, type Performance, nativeApp } from "../api";
 import { Empty, Icon, LevelChip, Segmented, TypeChip, OiChip, oiVerdictLabel } from "../components/ui";
 
 const OUTCOME: Record<string, { label: string; tone: string }> = {
@@ -15,6 +15,9 @@ export function JournalTab({ data, onError }: { data: Dashboard; onError: (messa
   const [replayIndex, setReplayIndex] = useState(data.config.underlyings[0] ?? "NIFTY");
   const [replay, setReplay] = useState<BacktestResult | null>(null);
   const [running, setRunning] = useState(false);
+  const [compare, setCompare] = useState<CompareResult | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const [openRule, setOpenRule] = useState<string | null>(null);
   const rows = data.journal.filter((entry) => scope === "ALL" || entry.status === scope);
 
   const runReplay = async () => {
@@ -22,6 +25,13 @@ export function JournalTab({ data, onError }: { data: Dashboard; onError: (messa
     try { setReplay(await api.action<BacktestResult>("backtest", { underlying: replayIndex })); }
     catch (error) { onError(error instanceof Error ? error.message : "Replay failed"); }
     finally { setRunning(false); }
+  };
+
+  const runCompare = async () => {
+    setComparing(true);
+    try { setCompare(await api.action<CompareResult>("compare", { underlying: replayIndex })); }
+    catch (error) { onError(error instanceof Error ? error.message : "Comparison failed"); }
+    finally { setComparing(false); }
   };
 
   return (
@@ -51,7 +61,9 @@ export function JournalTab({ data, onError }: { data: Dashboard; onError: (messa
               {data.config.underlyings.map((item) => <button key={item} className={replayIndex === item ? "active" : ""} onClick={() => setReplayIndex(item)}>{item}</button>)}
             </div>
             <button className="btn primary block" disabled={running || !data.groww} onClick={() => void runReplay()}>{running ? "Replaying…" : <>{Icon.play} Replay {replayIndex}</>}</button>
+            <button className="btn block" style={{ marginTop: 8 }} disabled={comparing || !data.groww} onClick={() => void runCompare()}>{comparing ? "Comparing… (1-minute data, may take a minute)" : `Compare 1-minute entry rules · ${replayIndex}`}</button>
           </div>
+          {compare && <CompareView result={compare} openRule={openRule} onToggle={(key) => setOpenRule(openRule === key ? null : key)} />}
           {replay && (
             <>
               <div className="card tight small">
@@ -150,5 +162,45 @@ function TradeCard({ entry, open, onToggle }: { entry: JournalEntry; open: boole
         </div>
       )}
     </button>
+  );
+}
+
+/** The 1-minute entry rules side by side on the same contracts and days. */
+export function CompareView({ result, openRule, onToggle }: { result: CompareResult; openRule: string | null; onToggle: (key: string) => void }) {
+  const best = Math.max(...result.rules.map((rule) => rule.stats.netPnl));
+  return (
+    <>
+      <div className="card tight small"><b>{result.underlying}</b> · {result.contracts} contracts · {result.days.length} day{result.days.length === 1 ? "" : "s"} ({result.days.join(", ")}) · 1 lot per trade</div>
+      {result.rules.map((rule) => (
+        <div className="card" key={rule.key}>
+          <div className="row-between">
+            <div style={{ minWidth: 0 }}>
+              <div className="pos-symbol">{rule.name} {rule.stats.trades > 0 && rule.stats.netPnl === best && <span className="chip up">Best</span>}</div>
+              <div className="tiny muted">{rule.description}</div>
+            </div>
+            <div className="pos-pnl"><div className={`v num ${pnlTone(rule.stats.netPnl)}`} style={{ fontSize: 18, whiteSpace: "nowrap" }}>{signedInr(rule.stats.netPnl)}</div><div className="p muted num">{rule.stats.trades} trades</div></div>
+          </div>
+          <div className="grid4" style={{ marginTop: 10 }}>
+            <div><div className="tiny muted">Win rate</div><div className="num">{num(rule.stats.winRate, 0)}%</div></div>
+            <div><div className="tiny muted">W / L</div><div className="num">{rule.stats.wins} / {rule.stats.losses}</div></div>
+            <div><div className="tiny muted">Avg R</div><div className="num">{num(rule.stats.averageR)}</div></div>
+            <div><div className="tiny muted">PF</div><div className="num">{rule.stats.profitFactor === null ? "∞" : num(rule.stats.profitFactor)}</div></div>
+          </div>
+          <div className="tiny muted" style={{ marginTop: 6 }}>Signals {rule.signals} · best {signedInr(rule.stats.best)} · worst {signedInr(rule.stats.worst)}{Object.keys(rule.skipped).length ? ` · skipped: ${Object.entries(rule.skipped).map(([reason, count]) => `${reason.toLowerCase().replace(/_/g, " ")} ${count}`).join(", ")}` : ""}</div>
+          {rule.trades.length > 0 && <button className="btn sm" style={{ marginTop: 8 }} onClick={() => onToggle(rule.key)}>{openRule === rule.key ? "Hide trades" : "Show trades"}</button>}
+          {openRule === rule.key && (
+            <div className="details">
+              {[...rule.trades].reverse().map((trade) => (
+                <div className="line" key={`${trade.symbol}${trade.level}${trade.entryTime}`}>
+                  <span>{trade.date.slice(5)} {istTime(trade.entryTime)} · {trade.strike} {trade.optionType} · {trade.level === "P4HL" ? "4H" : "PDL"}</span>
+                  <span className={`num ${pnlTone(trade.netPnl)}`}>{num(trade.entry)} → {num(trade.exit)} · {trade.exitReason.replace(/_/g, " ").toLowerCase()} · {signedInr(trade.netPnl)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+      <div className="card tight tiny muted">{result.assumptions.map((line) => <div key={line}>• {line}</div>)}</div>
+    </>
   );
 }

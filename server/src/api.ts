@@ -1,4 +1,5 @@
 import { backtestPdlBf } from "./strategy/pdl-bf-backtest";
+import { compareEntryRules } from "./strategy/pdl-bf-compare";
 import { istDateOf, selectStrikes, type PdlBfContractInfo } from "./strategy/pdl-bf-engine";
 import { journalCsv, type PdlBfJournalEntry } from "./strategy/pdl-bf-journal";
 import { lastPdlBfScanAt, pdlBfConfigNow, pdlBfDashboard, pdlBfJournalRows, runPdlBf, setPdlBfConfig } from "./pdl-bf/runner";
@@ -82,6 +83,7 @@ export async function pdlBfAction(body: Record<string, unknown>, options: { engi
     if (action === "config") return { config: await setPdlBfConfig((body.config && typeof body.config === "object" ? body.config : {}) as Record<string, unknown>) };
     if (action === "scan") return await runPdlBf(String(body.underlying ?? "NIFTY"), { place: false }) as unknown as Record<string, unknown>;
     if (action === "backtest") return await recentBacktest(String(body.underlying ?? "NIFTY").toUpperCase());
+    if (action === "compare") return await compareRules(String(body.underlying ?? "NIFTY").toUpperCase());
     if (!options.engineOn && ["auto", "autoScan", "exit", "exitAll"].includes(action)) throw new ApiError(409, "This app runs as a viewer: auto-execution and exits are handled by the trading engine.");
     if (action === "autoScan") return await setPdlAutoScan(body.enabled === true) as unknown as Record<string, unknown>;
     if (action === "auto") return await setPdlAutoTrader(body.enabled === true) as unknown as Record<string, unknown>;
@@ -98,6 +100,32 @@ export async function pdlBfAction(body: Record<string, unknown>, options: { engi
     throw new ApiError(503, safeMarketDataError(error, error instanceof Error ? error.message : "PDL-BF request failed"));
   }
   throw new ApiError(400, "Unknown action");
+}
+
+/**
+ * Entry-rule comparison on 1-minute candles (pdl-bf-compare): today's 1-candle rule against the
+ * 2-candle rules, on the current expiry's ATM ± N contracts over the recent days Groww returns.
+ */
+async function compareRules(underlying: string) {
+  const config = pdlBfConfigNow();
+  const chain = await optionChain(underlying);
+  if (!chain.contracts.length || !(chain.spot > 0)) throw new Error(`No option chain for ${underlying}.`);
+  const rows = selectStrikes(chain.contracts.map((row) => ({ row, strike: row.strike, optionType: (row.contract === "PUT" ? "PE" : "CE") as "CE" | "PE" })), chain.spot, config).map((item) => item.row);
+  // Groww may cap the 1-minute range: ask for 7 days, then fewer.
+  const minuteHistory = async (symbol: string) => {
+    for (const days of [7, 3, 1]) {
+      const candles = await optionHistory(symbol, "1m", days).catch(() => []);
+      if (candles.length) return candles;
+    }
+    return [];
+  };
+  const contracts = await Promise.all(rows.map(async (row) => {
+    const [fiveMinute, oneMinute] = await Promise.all([optionHistory(row.symbol, "5m", 10).catch(() => []), minuteHistory(row.symbol)]);
+    const contract: PdlBfContractInfo = { symbol: row.symbol, underlying, optionType: row.contract === "PUT" ? "PE" : "CE", strike: row.strike, expiry: row.expiry || chain.expiry, lotSize: row.lotSize, tickSize: row.tickSize || 0.05, freezeQuantity: row.freezeQuantity };
+    return { contract, fiveMinute, oneMinute };
+  }));
+  if (!contracts.some((item) => item.oneMinute.length)) throw new Error(`Groww returned no 1-minute candles for ${underlying}.`);
+  return { underlying, ...compareEntryRules({ contracts, config }) };
 }
 
 /**
