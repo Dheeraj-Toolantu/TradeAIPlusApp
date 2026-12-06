@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, type Dashboard, type PdlBfConfig } from "../api";
+import { ago, istDateTime, type Dashboard, type PdlBfConfig } from "../api";
 import { Switch } from "../components/ui";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
@@ -10,7 +10,7 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
@@ -44,6 +44,8 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock }: 
         </Field>
       </Group>
 
+      <Connections data={data} onLock={onLock} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />
+
       <div className="card strategy-text">
         <b style={{ color: "var(--text)" }}>PDL-BF · Previous Day / 4H Low Breakdown Failure</b>
         <ul>
@@ -59,7 +61,6 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock }: 
         <Field label="Groww market data" hint="Option chain, candles and quotes"><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not configured"}</span></Field>
         <Field label="Exit monitor" hint={data.monitor.lastError ?? `Last check ${ago(data.monitor.lastTickAt)}`}><span className={`chip ${data.monitor.running ? "up" : ""}`}>{data.monitor.running ? "Running" : "Stopped"}</span></Field>
         <Field label="Database" hint="Firestore: pdlBfJournal, pdlBfSignals, orders"><span className="chip info">Shared</span></Field>
-        <Field label="This device" hint="Forget the access code (the hosted app asks for it again)"><button className="btn sm" onClick={onLock}>Lock</button></Field>
       </Group>
 
       <Group title="Levels & targets">
@@ -148,4 +149,50 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 function ScaleRow({ index, value, onChange }: { index: string; value: { t1Points: number; t2Points: number; trailPoints: number }; onChange: (next: { t1Points: number; t2Points: number; trailPoints: number }) => void }) {
   const input = (key: keyof typeof value) => <input type="number" inputMode="decimal" aria-label={`${index} ${key}`} value={value[key]} onChange={(event) => onChange({ ...value, [key]: Number(event.target.value) })} />;
   return <><b>{index === "BANKNIFTY" ? "BANK" : index}</b>{input("t1Points")}{input("t2Points")}{input("trailPoints")}</>;
+}
+
+/** Groww API key / secret and the app access code, entered here (never shown again once saved). */
+function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data: Dashboard; onLock: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
+  const { groww, accessCode } = data.credentials;
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [code, setCode] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [codeProblem, setCodeProblem] = useState("");
+  const growwHint = groww.source === "app" ? `Saved in the app (key …${groww.keyHint ?? ""})${groww.updatedAt ? ` · ${istDateTime(groww.updatedAt)}` : ""}`
+    : groww.source === "server" ? "Set on the server; saving here replaces it" : "Needed for the option chain, candles and quotes";
+  const saveGroww = async () => { if (await onCredentials({ apiKey: apiKey.trim(), apiSecret: apiSecret.trim() })) { setApiKey(""); setApiSecret(""); } };
+  const saveCode = async () => {
+    if (code.trim().length < 6) return setCodeProblem("Use at least 6 characters.");
+    if (code.trim() !== repeat.trim()) return setCodeProblem("The two codes do not match.");
+    if (await onAccessCode(code.trim())) { setCode(""); setRepeat(""); }
+  };
+  return (
+    <Group title="Connections & security">
+      <Field label="Groww API" hint={growwHint}><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not set"}</span></Field>
+      <div className="cred">
+        <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-key" aria-label="Groww API key" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+        <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-secret" aria-label="Groww API secret" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
+        {!groww.canSave && <small className="warn-text">The server has no encryption key (SETTINGS_KEY), so credentials cannot be saved here. Re-run deploy.sh.</small>}
+        <div className="cred-actions">
+          {groww.source === "app" && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}
+          <button className="btn sm primary" disabled={!apiKey.trim() || !apiSecret.trim() || !groww.canSave || busy === "credentials"} onClick={() => void saveGroww()}>{busy === "credentials" ? "Saving…" : "Save Groww keys"}</button>
+        </div>
+      </div>
+      <Field label="Access code (tradeai-access-code)" hint={accessCode.source === "server" ? "Set on the server (APP_ACCESS_CODE)" : accessCode.set ? `Required to open the app${accessCode.updatedAt ? ` · changed ${istDateTime(accessCode.updatedAt)}` : ""}` : "Not set: anyone who can reach this server can use it"}>
+        <span className={`chip ${accessCode.set ? "up" : "warn"}`}>{accessCode.set ? "On" : "Off"}</span>
+      </Field>
+      {accessCode.source !== "server" && (
+        <div className="cred">
+          <input type="password" autoComplete="new-password" placeholder={accessCode.set ? "New access code" : "Access code (6+ characters)"} aria-label="New access code" value={code} onChange={(event) => { setCode(event.target.value); setCodeProblem(""); }} />
+          <input type="password" autoComplete="new-password" placeholder="Repeat the access code" aria-label="Repeat the access code" value={repeat} onChange={(event) => { setRepeat(event.target.value); setCodeProblem(""); }} />
+          {codeProblem && <small className="warn-text">{codeProblem}</small>}
+          <div className="cred-actions">
+            <button className="btn sm primary" disabled={!code.trim() || busy === "accessCode"} onClick={() => void saveCode()}>{busy === "accessCode" ? "Saving…" : accessCode.set ? "Change access code" : "Set access code"}</button>
+          </div>
+        </div>
+      )}
+      {accessCode.set && <Field label="This device" hint="Forget the access code here; the app asks for it again"><button className="btn sm" onClick={onLock}>Lock</button></Field>}
+    </Group>
+  );
 }

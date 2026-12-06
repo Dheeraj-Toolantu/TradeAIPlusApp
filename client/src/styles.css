@@ -323,3 +323,10 @@ button { cursor: pointer; }
 .main.lock form { width: 100%; max-width: 340px; text-align: left; }
 .main.lock input { width: 100%; height: 44px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--bg-2); color: var(--text); padding: 0 12px; font-size: 16px; outline: none; }
 .main.lock input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 139, 255, 0.2); }
+
+/* Settings: credentials */
+.cred { display: grid; gap: 8px; padding: 0 14px 14px; border-bottom: 1px solid var(--line); }
+.cred input { width: 100%; height: 42px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--bg-2); color: var(--text); padding: 0 12px; font-size: 16px; outline: none; }
+.cred input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 139, 255, 0.2); }
+.cred-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.warn-text { color: var(--warn, #f5b942); font-size: 12px; }

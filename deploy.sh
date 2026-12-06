@@ -3,6 +3,7 @@
 #   - the trading server -> Cloud Run "tradeai-pdlbf" (Mumbai, asia-south1), always on (1 instance)
 #   - the mobile app      -> Firebase Hosting site "tradeai-pdlbf" (https://tradeai-pdlbf.web.app), /api/** -> Cloud Run
 # Needs: gcloud and firebase CLIs logged in (gcloud auth login; firebase login), and the Blaze plan on the project.
+# The Groww API key / secret and the access code are entered in the app (Settings > Connections).
 # Only the new Hosting site is deployed: the TradePlusAI site, Firestore rules and data are not touched.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,27 +16,14 @@ SITE="${SITE:-tradeai-pdlbf}"     # Hosting site id (globally unique; change wit
 for tool in gcloud firebase npm; do command -v "$tool" >/dev/null || { echo "Missing '$tool' (see README: Hosting on Firebase)."; exit 1; }; done
 gcloud config set project "$PROJECT" >/dev/null
 
-echo "==> Enabling Cloud Run, Cloud Build, Artifact Registry and Secret Manager"
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
+echo "==> Enabling Cloud Run, Cloud Build and Artifact Registry"
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
 
-# Secrets: asked once, stored in Secret Manager (never in the repo or the image).
-ensure_secret() {
-  local name="$1" prompt="$2" value
-  if gcloud secrets describe "$name" >/dev/null 2>&1; then echo "    secret $name exists"; return; fi
-  read -r -s -p "$prompt: " value; echo
-  [ -n "$value" ] || { echo "A value is required for $name."; exit 1; }
-  printf '%s' "$value" | gcloud secrets create "$name" --replication-policy=automatic --data-file=-
-}
-echo "==> Secrets"
-ensure_secret groww-api-key "Groww API key"
-ensure_secret groww-api-secret "Groww API secret"
-ensure_secret tradeai-access-code "App access code (6+ characters; you type it once on each phone)"
-
-NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
-RUNTIME_SA="${NUMBER}-compute@developer.gserviceaccount.com"
-for name in groww-api-key groww-api-secret tradeai-access-code; do
-  gcloud secrets add-iam-policy-binding "$name" --member="serviceAccount:${RUNTIME_SA}" --role=roles/secretmanager.secretAccessor >/dev/null
-done
+# SETTINGS_KEY encrypts the Groww key / secret entered in the app (Settings > Connections). It must stay
+# the same across deploys: reuse the running service's value, or create one on the first deploy.
+SETTINGS_KEY="$(gcloud run services describe "$SERVICE" --region "$REGION" --format=json 2>/dev/null \
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const e=JSON.parse(s).spec.template.spec.containers[0].env||[];process.stdout.write((e.find(v=>v.name==="SETTINGS_KEY")||{}).value||"")}catch{}})')"
+if [ -z "$SETTINGS_KEY" ]; then SETTINGS_KEY="$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')"; echo "    created SETTINGS_KEY"; fi
 
 echo "==> Deploying the trading server to Cloud Run ($SERVICE, $REGION)"
 # One always-on instance: the exit monitor (5 s) and the auto-trader (every minute) run inside it,
@@ -47,8 +35,7 @@ gcloud run deploy "$SERVICE" \
   --min-instances 1 --max-instances 1 \
   --no-cpu-throttling \
   --cpu 1 --memory 512Mi \
-  --set-env-vars "ENGINE=${ENGINE:-on},TZ=Asia/Kolkata" \
-  --set-secrets "GROWW_API_KEY=groww-api-key:latest,GROWW_API_SECRET=groww-api-secret:latest,APP_ACCESS_CODE=tradeai-access-code:latest"
+  --set-env-vars "ENGINE=${ENGINE:-on},SETTINGS_KEY=${SETTINGS_KEY}"
 
 echo "==> Building the mobile app"
 npm ci --no-audit --no-fund
@@ -60,4 +47,6 @@ firebase target:apply hosting app "$SITE" --project "$PROJECT" >/dev/null
 firebase deploy --only hosting:app --project "$PROJECT"
 
 echo
-echo "Done: https://${SITE}.web.app  (open it on your phone, enter the access code, then 'Add to Home Screen')."
+echo "Done: https://${SITE}.web.app"
+echo "Open it on your phone NOW: the first visitor creates the access code. Then Settings > Connections:"
+echo "enter the Groww API key and secret, and 'Add to Home Screen'."

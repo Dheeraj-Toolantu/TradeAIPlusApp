@@ -66,20 +66,19 @@ firebase login
 ```bash
 ./deploy.sh
 ```
-- The first run asks for your Groww API key and secret, plus an **access code**. These are stored in
-  Secret Manager.
-- The hosted app asks for the access code once per device, because a public URL must never control
-  trading. Settings → "Lock" forgets it on that device.
-- The server refuses to start on Cloud Run without the access code.
-- Re-run `./deploy.sh` to ship updates.
+- Right after the first deploy, open the link on your phone. The first visitor creates the
+  **access code**: a public URL must never control trading. Then go to **Settings → Connections &
+  security** and enter the **Groww API key** and **API secret**.
+- Settings shows only whether the Groww keys are set and the key's last 4 characters, never the values.
+- In the database, the Groww keys are encrypted (AES-256-GCM) with `SETTINGS_KEY`, which lives only on
+  the server, and the access code is stored only as a hash (`settings/pdlBfMobileSecrets`).
+- You can change the access code in Settings. "Lock" forgets it on that device.
+- Re-run `./deploy.sh` to ship updates. It keeps the same `SETTINGS_KEY`.
 - `SITE=my-site ./deploy.sh` uses another Hosting site id, if `tradeai-pdlbf` is taken.
   Also change `.firebaserc` to match.
 - `ENGINE=off ./deploy.sh` deploys the server as a viewer (see below).
+- Locally, `GROWW_API_KEY` / `GROWW_API_SECRET` / `APP_ACCESS_CODE` in `server/.env` still work.
+  Groww keys saved in the app take precedence.
 
 ### Costs
 - One always-on instance (1 vCPU, 512 MiB) costs roughly what a small VM does.
-- To change the access code:
-  ```bash
-  printf 'NEWCODE' | gcloud secrets versions add tradeai-access-code --data-file=-
-  ```
-  Then re-run `./deploy.sh`.

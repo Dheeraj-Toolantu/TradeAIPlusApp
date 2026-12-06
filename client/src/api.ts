@@ -58,12 +58,18 @@ export type Performance = {
 
 export type Alert = { at: string; level: "INFO" | "WARN" | "HIGH"; type: string; underlying: string; symbol?: string; text: string };
 export type AutoEvent = { at: string; index: string; status: string; text: string };
+export type Credentials = {
+  groww: { configured: boolean; source: "app" | "server" | null; keyHint: string | null; updatedAt: string | null; canSave: boolean };
+  accessCode: { set: boolean; source: "app" | "server" | null; updatedAt: string | null };
+};
+
 export type Dashboard = {
   config: PdlBfConfig; scanner: Record<string, ScannerRow[]>; lastScanAt: Record<string, string>; signals: Signal[]; positions: Position[];
   journal: JournalEntry[]; performance: Performance; alerts: Alert[]; strikeSelection: Record<string, string>; entryWindow: string;
   autoTrader: { enabled: boolean; running: boolean; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; lastByIndex: Record<string, AutoEvent>; events: AutoEvent[] };
   book: { date: string; realized: number; unrealized: number; total: number; trades: number; open: number; wins: number; losses: number; winRate: number };
   engine: "on" | "off"; groww: boolean; marketOpen: boolean; safety: string | null; serverTime: string;
+  credentials: Credentials;
   monitor: { running: boolean; lastTickAt: string | null; lastError: string | null; managedLegs: number };
 };
 
@@ -79,11 +85,17 @@ export const accessCode = {
   set: (code: string) => localStorage.setItem(CODE_KEY, code),
   clear: () => localStorage.removeItem(CODE_KEY),
 };
-export class LockedError extends Error { constructor() { super("Access code required"); this.name = "LockedError"; } }
+export class LockedError extends Error {
+  constructor(readonly setup = false, message = "Access code required") { super(message); this.name = "LockedError"; }
+}
+async function lockedError(response: Response) {
+  const body = await response.json().catch(() => ({})) as { setup?: boolean; error?: string };
+  return new LockedError(body.setup === true, body.error);
+}
 
 async function call<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", "X-Access-Code": accessCode.get(), ...(init?.headers ?? {}) } });
-  if (response.status === 401) throw new LockedError();
+  if (response.status === 401 || (response.status === 429 && init?.method !== "POST")) throw await lockedError(response);
   const body = await response.json().catch(() => ({})) as T & { error?: string };
   if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
   return body;
@@ -92,7 +104,7 @@ async function call<T>(input: string, init?: RequestInit): Promise<T> {
 /** Downloads the journal CSV (fetched with the access-code header). */
 async function downloadCsv() {
   const response = await fetch("/api/pdl-bf/journal.csv", { cache: "no-store", headers: { "X-Access-Code": accessCode.get() } });
-  if (response.status === 401) throw new LockedError();
+  if (response.status === 401) throw await lockedError(response);
   if (!response.ok) throw new Error(`CSV download failed (${response.status})`);
   const url = URL.createObjectURL(await response.blob());
   const link = Object.assign(document.createElement("a"), { href: url, download: `pdl-bf-journal-${new Date().toISOString().slice(0, 10)}.csv` });
@@ -106,6 +118,8 @@ export const api = {
   dashboard: () => call<Dashboard>("/api/pdl-bf"),
   action: <T = Record<string, unknown>>(action: string, payload: Record<string, unknown> = {}) => call<T & { error?: string; summary?: string }>("/api/pdl-bf", { method: "POST", body: JSON.stringify({ action, ...payload }) }),
   downloadCsv,
+  /** First run on a hosted server: creates the access code (only accepted while none exists). */
+  createAccessCode: (code: string) => call<{ ok: boolean }>("/api/access", { method: "POST", body: JSON.stringify({ code }) }),
 };
 
 // ---- formatting ------------------------------------------------------------------------------

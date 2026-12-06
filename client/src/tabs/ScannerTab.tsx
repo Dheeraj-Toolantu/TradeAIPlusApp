@@ -32,7 +32,7 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
 
   return (
     <>
-      {!data.groww && <div className="banner warn">⚠️ <span>Groww credentials are not configured on the server: the scanner needs the live option chain. Set <b>GROWW_API_KEY</b> / <b>GROWW_API_SECRET</b> (or <b>GROWW_ACCESS_TOKEN</b>).</span></div>}
+      {!data.groww && <div className="banner warn">⚠️ <span>Groww is not connected: the scanner needs the live option chain. Add your <b>Groww API key and secret</b> in <a href="#/settings" style={{ color: "inherit", fontWeight: 700 }}>Settings → Connections</a>.</span></div>}
       {data.safety && <div className="banner down">⛔ <span>{data.safety}. New entries are blocked; exits still run.</span></div>}
       {!engine && <div className="banner info">ℹ️ <span>Viewer mode: this server reads the shared database; the TradePlusAI engine places and manages trades.</span></div>}
 

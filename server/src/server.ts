@@ -1,5 +1,4 @@
 import express, { type Request, type Response } from "express";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,7 @@ import { ensurePdlAutoTrader, pdlAutoTraderStatus, setPdlAutoTrader } from "./pd
 import { getScalper } from "./lib/scalper-instance";
 import { getActiveOrdersFromFirestore } from "./lib/firestore-orders";
 import { readSafeModeState } from "./lib/safe-mode";
+import { accessMode, checkAccessCode, credentialsStatus, loadAppSecrets, setAccessCode, setGrowwCredentials } from "./lib/app-secrets";
 import { growwConfigured, marketOpenIst } from "./groww/groww-transport";
 import { optionChain, optionHistory, safeMarketDataError } from "./groww/market-data";
 
@@ -25,8 +25,10 @@ import { optionChain, optionHistory, safeMarketDataError } from "./groww/market-
  * ENGINE=off: a viewer of the same Firestore database (e.g. while the TradePlusAI web app is the engine):
  *   no auto-execution or exit monitor; positions are read from the orders collection.
  *
- * APP_ACCESS_CODE: when set, every /api call except /api/health needs it (header X-Access-Code).
- * It is required on Cloud Run (K_SERVICE is set there): a public URL must never control trading.
+ * Access code: every /api call except /api/health and /api/access needs it (header X-Access-Code).
+ * It is set in the app (Settings, stored hashed) or with APP_ACCESS_CODE. On Cloud Run (K_SERVICE) the
+ * server is locked until one exists: the first visitor creates it. Locally, no code means open.
+ * Groww credentials can be entered in Settings too (encrypted at rest, see lib/app-secrets.ts).
  */
 const ENGINE_ON = process.env.ENGINE !== "off";
 const SCAN_EVERY_MS = 60_000;
@@ -34,15 +36,21 @@ const scanning = new Set<string>();
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
 configurePdlBfRunner({});
-if (ENGINE_ON) { ensureScalperMonitor(); ensurePdlAutoTrader(); }
+// Credentials saved in the app (Groww) are loaded before the engine starts scanning.
+void loadAppSecrets()
+  .catch((error) => console.error("Could not load saved credentials:", error instanceof Error ? error.message : error))
+  .finally(() => { if (ENGINE_ON) { ensureScalperMonitor(); ensurePdlAutoTrader(); } });
 
-const ACCESS_CODE = process.env.APP_ACCESS_CODE ?? "";
-if (process.env.K_SERVICE && ACCESS_CODE.length < 6) {
-  console.error("APP_ACCESS_CODE (6+ characters) is required when the server is hosted (Cloud Run). Refusing to start.");
-  process.exit(1);
-}
-const digest = (value: string) => createHash("sha256").update(value).digest();
-const accessOk = (given: string) => timingSafeEqual(digest(given), digest(ACCESS_CODE));
+// Wrong access codes: at most 10 per client per 10 minutes.
+const failures = new Map<string, { count: number; until: number }>();
+const clientOf = (request: Request) => String(request.get("x-forwarded-for") ?? request.ip ?? "").split(",")[0].trim();
+const blocked = (request: Request) => { const entry = failures.get(clientOf(request)); return Boolean(entry && entry.until > Date.now() && entry.count >= 10); };
+const recordFailure = (request: Request) => {
+  const key = clientOf(request);
+  const entry = failures.get(key);
+  failures.set(key, entry && entry.until > Date.now() ? { count: entry.count + 1, until: entry.until } : { count: 1, until: Date.now() + 10 * 60_000 });
+  if (failures.size > 5_000) failures.clear();
+};
 
 const app = express();
 app.disable("x-powered-by");
@@ -50,9 +58,30 @@ app.use(express.json({ limit: "256kb" }));
 app.use("/api", (request, response, next) => {
   // Live trading data: never cached by Firebase Hosting's CDN or the browser.
   response.set("Cache-Control", "private, no-store");
-  if (!ACCESS_CODE || request.path === "/health") return next();
-  if (accessOk(String(request.get("x-access-code") ?? ""))) return next();
-  response.status(401).json({ error: "Access code required", locked: true });
+  if (request.path === "/health" || request.path === "/access") return next();
+  void (async () => {
+    const mode = await accessMode();
+    if (mode === "open") return next();
+    if (mode === "setup") return void response.status(401).json({ error: "Create an access code first", locked: true, setup: true });
+    if (blocked(request)) return void response.status(429).json({ error: "Too many wrong access codes. Try again in a few minutes.", locked: true });
+    if (await checkAccessCode(String(request.get("x-access-code") ?? ""))) return next();
+    recordFailure(request);
+    response.status(401).json({ error: "Access code required", locked: true, setup: false });
+  })().catch(() => response.status(503).json({ error: "Could not check the access code (database unreachable)." }));
+});
+
+/** Public: whether this server needs a code, and first-run creation of it (only while none exists). */
+app.get("/api/access", async (_request, response) => {
+  try { response.json({ mode: await accessMode() }); } catch { response.status(503).json({ error: "Database unreachable" }); }
+});
+app.post("/api/access", async (request, response) => {
+  try {
+    if (await accessMode() !== "setup" && await accessMode() !== "open") return void response.status(409).json({ error: "An access code already exists. Change it in Settings." });
+    await setAccessCode(String((request.body as { code?: unknown })?.code ?? ""));
+    response.json({ ok: true });
+  } catch (error) {
+    response.status(400).json({ error: error instanceof Error ? error.message : "Could not save the access code" });
+  }
 });
 
 app.get("/api/health", (_request, response) => {
@@ -106,6 +135,7 @@ app.get("/api/pdl-bf", async (request: Request, response: Response) => {
     response.json({
       ...dashboard, positions, autoTrader: auto, book: dayBook(dashboard.journal, positions as Array<{ pnl: number }>),
       engine: ENGINE_ON ? "on" : "off", groww: growwConfigured(), marketOpen: marketOpenIst(), monitor: scalperMonitorStatus(),
+      credentials: await credentialsStatus(),
       safety: safety.killSwitch ? `Kill switch: ${safety.killSwitchReason}` : safety.safeMode ? `Safe mode: ${safety.safeModeReason}` : null,
       serverTime: new Date().toISOString(),
     });
@@ -126,6 +156,8 @@ app.post("/api/pdl-bf", async (request: Request, response: Response) => {
   const action = String(body.action ?? "");
   try {
     if (action === "config") return void response.json({ config: await setPdlBfConfig((body.config && typeof body.config === "object" ? body.config : {}) as Record<string, unknown>) });
+    if (action === "credentials") { await setGrowwCredentials(body); return void response.json({ credentials: await credentialsStatus(), summary: body.clear === true ? "Groww credentials removed" : "Groww credentials saved" }); }
+    if (action === "accessCode") { await setAccessCode(String(body.code ?? "")); return void response.json({ credentials: await credentialsStatus(), summary: "Access code changed" }); }
     if (action === "scan") return void response.json(await runPdlBf(String(body.underlying ?? "NIFTY"), { place: false }));
     if (action === "backtest") return void response.json(await recentBacktest(String(body.underlying ?? "NIFTY").toUpperCase()));
     if (!ENGINE_ON && ["auto", "exit", "exitAll"].includes(action)) return void response.status(409).json({ error: "This server runs as a viewer (ENGINE=off): auto-execution and exits are handled by the trading engine." });
