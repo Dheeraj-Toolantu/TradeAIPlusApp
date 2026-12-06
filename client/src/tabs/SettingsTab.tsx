@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, istDateTime, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
+import { ago, istDateTime, nativeApp, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
 import { Switch } from "../components/ui";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
@@ -10,7 +10,7 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, onChangeServer, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void; onChangeServer: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, onChangeServer, onTakeOver, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void; onChangeServer: () => void; onTakeOver: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
@@ -38,9 +38,9 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, on
       <Group title="Trading">
         <Field
           label="Enable trading"
-          hint={data.engine !== "on" ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+          hint={data.engine !== "on" && !nativeApp ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
         >
-          <Switch on={data.autoTrader.enabled} disabled={data.engine !== "on" || autoBusy} label="Enable trading" onChange={onAuto} />
+          <Switch on={data.autoTrader.enabled} disabled={(data.engine !== "on" && !nativeApp) || autoBusy} label="Enable trading" onChange={onAuto} />
         </Field>
       </Group>
 
@@ -57,8 +57,9 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, on
       </div>
 
       <Group title="Engine">
-        <Field label="Server" hint={serverUrl.get() ? serverUrl.get().replace(/^https?:\/\//, "") : "This site"}><button className="btn sm" onClick={onChangeServer}>Change</button></Field>
-        <Field label="Trading engine" hint={data.engine === "on" ? "This server scans, places and manages exits" : "Viewer of the shared database"}><span className={`chip ${data.engine === "on" ? "up" : ""}`}>{data.engine === "on" ? "ON" : "VIEWER"}</span></Field>
+        {nativeApp && <EngineDevice data={data} onTakeOver={onTakeOver} busy={busy === "takeOver"} />}
+        {!nativeApp && <Field label="Server" hint={serverUrl.get() ? serverUrl.get().replace(/^https?:\/\//, "") : "This site"}><button className="btn sm" onClick={onChangeServer}>Change</button></Field>}
+        <Field label="Trading engine" hint={nativeApp ? (data.engine === "on" ? "This phone scans, places and manages exits while the app is open" : "Another phone is trading; this one shows the same data") : data.engine === "on" ? "This server scans, places and manages exits" : "Viewer of the shared database"}><span className={`chip ${data.engine === "on" ? "up" : ""}`}>{data.engine === "on" ? "ON" : "VIEWER"}</span></Field>
         <Field label="Groww market data" hint="Option chain, candles and quotes"><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not configured"}</span></Field>
         <Field label="Exit monitor" hint={data.monitor.lastError ?? `Last check ${ago(data.monitor.lastTickAt)}`}><span className={`chip ${data.monitor.running ? "up" : ""}`}>{data.monitor.running ? "Running" : "Stopped"}</span></Field>
         <Field label="Database" hint="Firestore: pdlBfJournal, pdlBfSignals, orders"><span className="chip info">Shared</span></Field>
@@ -161,7 +162,8 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
   const [repeat, setRepeat] = useState("");
   const [codeProblem, setCodeProblem] = useState("");
   const growwHint = groww.source === "app" ? `Saved in the app (key …${groww.keyHint ?? ""})${groww.updatedAt ? ` · ${istDateTime(groww.updatedAt)}` : ""}`
-    : groww.source === "server" ? "Set on the server; saving here replaces it" : "Needed for the option chain, candles and quotes";
+    : groww.source === "device" ? `Saved on this phone only (key …${groww.keyHint ?? ""})`
+    : groww.source === "server" ? "Set on the server; saving here replaces it" : nativeApp ? "Needed for the option chain, candles and quotes; kept on this phone" : "Needed for the option chain, candles and quotes";
   const saveGroww = async () => { if (await onCredentials({ apiKey: apiKey.trim(), apiSecret: apiSecret.trim() })) { setApiKey(""); setApiSecret(""); } };
   const saveCode = async () => {
     if (code.trim().length < 6) return setCodeProblem("Use at least 6 characters.");
@@ -176,10 +178,11 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
         <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-secret" aria-label="Groww API secret" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
         {!groww.canSave && <small className="warn-text">The server has no encryption key (SETTINGS_KEY), so credentials cannot be saved here. Re-run deploy.sh.</small>}
         <div className="cred-actions">
-          {groww.source === "app" && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}
+          {(groww.source === "app" || groww.source === "device") && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}
           <button className="btn sm primary" disabled={!apiKey.trim() || !apiSecret.trim() || !groww.canSave || busy === "credentials"} onClick={() => void saveGroww()}>{busy === "credentials" ? "Saving…" : "Save Groww keys"}</button>
         </div>
       </div>
+      {!nativeApp && <>
       <Field label="Access code (tradeai-access-code)" hint={accessCode.source === "server" ? "Set on the server (APP_ACCESS_CODE)" : accessCode.set ? `Required to open the app${accessCode.updatedAt ? ` · changed ${istDateTime(accessCode.updatedAt)}` : ""}` : "Not set: anyone who can reach this server can use it"}>
         <span className={`chip ${accessCode.set ? "up" : "warn"}`}>{accessCode.set ? "On" : "Off"}</span>
       </Field>
@@ -194,6 +197,21 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
         </div>
       )}
       {accessCode.set && <Field label="This device" hint="Forget the access code here; the app asks for it again"><button className="btn sm" onClick={onLock}>Lock</button></Field>}
+      </>}
     </Group>
+  );
+}
+
+/** Android app: which phone is the trading engine (one at a time), with a take-over button. */
+function EngineDevice({ data, onTakeOver, busy }: { data: Dashboard; onTakeOver: () => void; busy: boolean }) {
+  const device = data.device;
+  if (!device) return null;
+  const hint = device.thisDevice ? "This phone places trades and manages exits. Keep the app open (the screen stays on while trading is enabled)."
+    : device.otherDevice ? `${device.otherDevice} is trading. This phone takes over automatically about a minute after that one closes the app.`
+    : device.lastError ? `Database not reachable: ${device.lastError}` : "Connecting…";
+  return (
+    <Field label="Engine phone" hint={hint}>
+      {device.thisDevice ? <span className="chip up">This phone</span> : <button className="btn sm" disabled={busy} onClick={() => { if (window.confirm("Make this phone the trading engine? The other phone stops trading.")) onTakeOver(); }}>Take over</button>}
+    </Field>
   );
 }

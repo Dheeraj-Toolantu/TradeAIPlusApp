@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { base64UrlToUtf8, growwFetch, sha256Hex } from "./http";
 import { RateLimitError, growwMarketDataLimiter, isMarketDataPath } from "./groww-rate-limiter";
 
 /**
@@ -28,16 +28,16 @@ type TokenFile = { key: string; token?: string; cooldownUntil?: number; message?
 function tokenFilePath(key: string, environment: NodeJS.ProcessEnv) {
   const configured = environment.GROWW_TOKEN_CACHE_FILE ?? process.env.GROWW_TOKEN_CACHE_FILE;
   if (configured === "off" || (!configured && process.env.VITEST)) return null;
-  return configured || path.join(tmpdir(), `tradepulse-groww-${createHash("sha256").update(key).digest("hex").slice(0, 16)}.json`);
+  return configured || path.join(tmpdir(), `tradepulse-groww-${sha256Hex(key).slice(0, 16)}.json`);
 }
 function readTokenFile(file: string | null, key: string): TokenFile | null {
   if (!file) return null;
-  try { const data = JSON.parse(readFileSync(file, "utf8")) as TokenFile; return data.key === createHash("sha256").update(key).digest("hex") ? data : null; } catch { return null; }
+  try { const data = JSON.parse(readFileSync(file, "utf8")) as TokenFile; return data.key === sha256Hex(key) ? data : null; } catch { return null; }
 }
 function writeTokenFile(file: string | null, key: string, patch: Omit<TokenFile, "key">) {
   if (!file) return;
   try {
-    const hashed = createHash("sha256").update(key).digest("hex");
+    const hashed = sha256Hex(key);
     const current = readTokenFile(file, key) ?? { key: hashed };
     writeFileSync(file, JSON.stringify({ ...current, ...patch, key: hashed }), { mode: 0o600 });
   } catch { /* the file is an optimisation only */ }
@@ -84,7 +84,7 @@ export function createGrowwTransport(environment: NodeJS.ProcessEnv = process.en
     try {
       const encodedPayload = value.split(".")[1];
       if (!encodedPayload) return false;
-      const payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8")) as { exp?: number };
+      const payload = JSON.parse(base64UrlToUtf8(encodedPayload)) as { exp?: number };
       return typeof payload.exp === "number" && payload.exp <= Math.floor(Date.now() / 1000) + 30;
     } catch {
       return false;
@@ -102,8 +102,8 @@ export function createGrowwTransport(environment: NodeJS.ProcessEnv = process.en
     if (G.tokenRequest?.key === tokenCacheKey) return G.tokenRequest.promise;
     const promise = (async () => {
       const timestamp = Math.floor(Date.now() / 1000).toString();
-      const checksum = createHash("sha256").update(`${apiSecret}${timestamp}`, "utf8").digest("hex");
-      const response = await fetch(`${baseUrl}/v1/token/api/access`, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, "X-API-VERSION": environment.GROWW_API_VERSION ?? "1.0" }, body: JSON.stringify({ key_type: "approval", checksum, timestamp }), cache: "no-store" });
+      const checksum = sha256Hex(`${apiSecret}${timestamp}`);
+      const response = await growwFetch(`${baseUrl}/v1/token/api/access`, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, "X-API-VERSION": environment.GROWW_API_VERSION ?? "1.0" }, body: JSON.stringify({ key_type: "approval", checksum, timestamp }), cache: "no-store" });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
         const message = `Groww token API ${response.status}: ${JSON.stringify(body).slice(0, 300)}`;
@@ -150,11 +150,11 @@ export function createGrowwTransport(environment: NodeJS.ProcessEnv = process.en
           try { await limiter.acquire(); } catch (error) { const fallback = stale(); if (fallback) return fallback.body; throw error; }
         }
         let bearer = await accessToken();
-        let response = await fetch(`${baseUrl}${path}`, requestOptions(bearer));
+        let response = await growwFetch(`${baseUrl}${path}`, requestOptions(bearer));
         if (response.status === 401 && apiKey && apiSecret) {
           token = undefined;
           bearer = await accessToken(true);
-          response = await fetch(`${baseUrl}${path}`, requestOptions(bearer));
+          response = await growwFetch(`${baseUrl}${path}`, requestOptions(bearer));
         }
         const body = await response.json().catch(() => ({}));
         if (!response.ok) {

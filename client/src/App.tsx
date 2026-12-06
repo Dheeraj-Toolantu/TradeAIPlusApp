@@ -74,6 +74,7 @@ export default function App() {
   const onScan = async (underlying: string) => { await run(`scan:${underlying}`, async () => (await api.action("scan", { underlying })).summary || "Scan complete"); };
   const onCredentials = (payload: Record<string, unknown>) => run("credentials", async () => (await api.action("credentials", payload)).summary);
   const onAccessCode = (code: string) => run("accessCode", async () => { const result = await api.action("accessCode", { code }); accessCode.set(code); return result.summary; });
+  const onTakeOver = () => void run("takeOver", async () => (await api.action("takeOver")).summary);
   const onSave = (config: Partial<PdlBfConfig>) => run("config", async () => { await api.action("config", { config }); return "Settings saved"; });
   const doExit = (target: Position | "ALL") => {
     setConfirmExit(null);
@@ -110,7 +111,7 @@ export default function App() {
             {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
-            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onLock={lock} onChangeServer={changeServer} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
+            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onLock={lock} onChangeServer={changeServer} onTakeOver={onTakeOver} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
           </>
         )}
       </main>

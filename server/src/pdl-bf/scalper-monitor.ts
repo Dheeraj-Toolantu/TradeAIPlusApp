@@ -1,3 +1,4 @@
+import { engineAllowed } from "../lib/engine-gate";
 import type { ScalperBar, ScalperContract } from "../paper/smart-scalper";
 import { getScalper } from "../lib/scalper-instance";
 import { optionQuote } from "../groww/market-data";
@@ -33,7 +34,7 @@ function quoteContract(symbol: string, premium: number): ScalperContract {
 
 /** One pass over every underlying with open scalper positions. Public for tests. */
 export async function scalperMonitorTick(deps: MonitorDeps = state.deps ?? defaultDeps()) {
-  if (state.busy) return { skipped: true as const };
+  if (state.busy || !engineAllowed()) return { skipped: true as const };
   state.busy = true;
   try {
     state.ticks += 1;

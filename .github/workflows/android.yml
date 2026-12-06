@@ -1,0 +1,71 @@
+# Builds the Android app (APK) on every push that touches the app or the engine, and on demand.
+# Download it from the run's "Artifacts", or from the "android-latest" release (same file).
+name: Android APK
+
+on:
+  push:
+    paths: ["client/**", "server/src/**", "package.json", "package-lock.json", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Test the engine
+        run: npm test
+
+      - name: Build the app
+        run: npm run build
+
+      - name: Sync Capacitor
+        working-directory: client
+        run: npx cap sync android
+
+      - name: Build the APK
+        working-directory: client/android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          cp client/android/app/build/outputs/apk/debug/app-debug.apk "out/TradeAIPlus-PDLBF-${{ github.run_number }}.apk"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TradeAIPlus-PDLBF-apk-${{ github.run_number }}
+          path: out/*.apk
+          retention-days: 30
+
+      - name: Publish to the android-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android-latest >/dev/null 2>&1 || gh release create android-latest --prerelease --title "Android app (latest build)" --notes "Latest TradeAI+ PDL-BF Android build. Install the APK on your phone (allow installs from this source)."
+          gh release upload android-latest out/*.apk --clobber
+          gh release edit android-latest --notes "Latest build: #${{ github.run_number }} from ${{ github.ref_name }} (${{ github.sha }}). Install TradeAIPlus-PDLBF-${{ github.run_number }}.apk; older APKs in this release can be deleted."

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, istDateTime, istTime, num, pnlTone, signedInr, type BacktestResult, type Dashboard, type GroupStats, type JournalEntry, type Performance } from "../api";
+import { api, istDateTime, istTime, num, pnlTone, signedInr, type BacktestResult, type Dashboard, type GroupStats, type JournalEntry, type Performance, nativeApp } from "../api";
 import { Empty, Icon, LevelChip, Segmented, TypeChip } from "../components/ui";
 
 const OUTCOME: Record<string, { label: string; tone: string }> = {
@@ -31,7 +31,7 @@ export function JournalTab({ data, onError }: { data: Dashboard; onError: (messa
           <h1 className="page-title">Journal</h1>
           <p className="page-sub">{data.performance.executedTrades} trades · {data.performance.openTrades} open</p>
         </div>
-        <button className="btn sm" onClick={() => void api.downloadCsv().catch((error: unknown) => onError(error instanceof Error ? error.message : "CSV download failed"))}>{Icon.download} CSV</button>
+        {!nativeApp && <button className="btn sm" onClick={() => void api.downloadCsv().catch((error: unknown) => onError(error instanceof Error ? error.message : "CSV download failed"))}>{Icon.download} CSV</button>}
       </div>
       <Segmented value={view} onChange={setView} options={[{ value: "trades", label: "Trades" }, { value: "replay", label: "Replay recent days" }]} />
       {view === "trades" ? (

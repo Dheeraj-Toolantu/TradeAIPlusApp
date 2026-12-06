@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 /** Shapes returned by the TradeAI+ server (GET /api/pdl-bf), mirroring the TradePlusAI PDL-BF dashboard. */
 export type SetupState =
   | "SCANNING" | "BREAKDOWN_DETECTED" | "WAITING_FOR_RECOVERY" | "CONFIRMED" | "ENTRY_PENDING"
@@ -59,7 +60,7 @@ export type Performance = {
 export type Alert = { at: string; level: "INFO" | "WARN" | "HIGH"; type: string; underlying: string; symbol?: string; text: string };
 export type AutoEvent = { at: string; index: string; status: string; text: string };
 export type Credentials = {
-  groww: { configured: boolean; source: "app" | "server" | null; keyHint: string | null; updatedAt: string | null; canSave: boolean };
+  groww: { configured: boolean; source: "app" | "server" | "device" | null; keyHint: string | null; updatedAt: string | null; canSave: boolean };
   accessCode: { set: boolean; source: "app" | "server" | null; updatedAt: string | null };
 };
 
@@ -70,6 +71,8 @@ export type Dashboard = {
   book: { date: string; realized: number; unrealized: number; total: number; trades: number; open: number; wins: number; losses: number; winRate: number };
   engine: "on" | "off"; groww: boolean; marketOpen: boolean; safety: string | null; serverTime: string;
   credentials: Credentials;
+  /** Android app only: whether this phone is the trading engine (one phone at a time). */
+  device?: { thisDevice: boolean; otherDevice: string | null; lastError: string | null };
   monitor: { running: boolean; lastTickAt: string | null; lastError: string | null; managedLegs: number };
 };
 
@@ -125,7 +128,16 @@ async function lockedError(response: Response) {
   return new LockedError(body.setup === true, body.error);
 }
 
+/** The Android app runs the trading engine itself (client/src/engine): no server, no access code. */
+export const nativeApp = Capacitor.isNativePlatform() || import.meta.env.VITE_LOCAL_ENGINE === "1";
+const localEngine = () => import("./engine/local");
+
 async function call<T>(input: string, init?: RequestInit): Promise<T> {
+  if (nativeApp) {
+    const engine = await localEngine();
+    if (init?.method === "POST") return await engine.localAction(JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>) as T;
+    return await engine.localDashboard() as T;
+  }
   const response = await request(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", "X-Access-Code": accessCode.get(), ...(init?.headers ?? {}) } });
   // A static host answers /api/* with its index.html (or 404): no trading server at this address.
   if (!isJson(response) && (response.ok || response.status === 404)) throw new NoServerError();

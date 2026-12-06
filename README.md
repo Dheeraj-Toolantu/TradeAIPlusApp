@@ -93,3 +93,26 @@ firebase login
 
 ### Costs
 - One always-on instance (1 vCPU, 512 MiB) costs roughly what a small VM does.
+
+## Android app (the engine runs on the phone)
+- The Android app runs the **same PDL-BF engine** as the server, on the phone, while the app is open.
+  The engine code is shared from `server/src`, and `client/src/engine` wires it up for the phone.
+- It needs no server and no Cloud Run. It uses the same Firestore database.
+- Groww's API refuses calls from websites, so only the Android app can do this. The app calls Groww
+  through Android's native HTTP. A web browser can't.
+- **Install:** each push builds an APK on GitHub Actions (workflow "Android APK"). Download it from the
+  `android-latest` release, or from the run's artifacts. Then open it on the phone and allow installs
+  from that source. Every build is signed with the same key, so new versions install over the old one.
+- **First run:** go to Settings → Connections and enter your Groww API key and secret. They are stored
+  only on that phone. Then turn on **Enable trading**.
+- **Trading only runs while the app is open.** While trading is on, the screen stays on, because
+  Android pauses apps in the background and exits would stop being managed.
+- **One phone trades at a time.** That phone holds the lease in `settings/pdlBfEngineLease`. Other
+  phones show the same data as viewers. One takes over about a minute after the trading phone closes
+  the app, or right away with Settings → Engine phone → Take over.
+- Don't run a server with `ENGINE=on` at the same time as the app, or the same setup can be placed twice.
+- **Build locally** (needs Android Studio and Node 24):
+  ```bash
+  npm run android:sync
+  ```
+  Then open `client/android` in Android Studio.

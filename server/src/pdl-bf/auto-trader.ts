@@ -1,3 +1,4 @@
+import { engineAllowed } from "../lib/engine-gate";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { entryOpen, entryWindowLabel } from "../lib/underlyings";
@@ -62,6 +63,7 @@ export async function pdlAutoTraderTick() {
     await ensureLoaded();
     state.lastRunAt = new Date(deps().now()).toISOString();
     if (!state.enabled) return { skipped: "off" as const };
+    if (!engineAllowed()) return { skipped: "viewer" as const };
     const now = deps().now();
     const indices = pdlBfConfigNow().underlyings;
     const tradable = indices.filter((index) => entryOpen(index, now));

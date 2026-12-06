@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ago, istTime, num, pnlTone, signedInr, type Dashboard, type Position, type ScannerRow } from "../api";
+import { ago, istTime, nativeApp, num, pnlTone, signedInr, type Dashboard, type Position, type ScannerRow } from "../api";
 import { PositionCard } from "../components/PositionCard";
 import { Empty, Icon, KV, LevelChip, StateChip, Switch, TypeChip, stateTone } from "../components/ui";
 
@@ -34,7 +34,7 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
     <>
       {!data.groww && <div className="banner warn">⚠️ <span>Groww is not connected: the scanner needs the live option chain. Add your <b>Groww API key and secret</b> in <a href="#/settings" style={{ color: "inherit", fontWeight: 700 }}>Settings → Connections</a>.</span></div>}
       {data.safety && <div className="banner down">⛔ <span>{data.safety}. New entries are blocked; exits still run.</span></div>}
-      {!engine && <div className="banner info">ℹ️ <span>Viewer mode: this server reads the shared database; the TradePlusAI engine places and manages trades.</span></div>}
+      {!engine && <div className="banner info">ℹ️ <span>{nativeApp ? `Viewer: ${data.device?.otherDevice ?? "another phone"} is the trading engine. Settings → Engine phone to take over.` : "Viewer mode: this server reads the shared database; the TradePlusAI engine places and manages trades."}</span></div>}
 
       {/* Today's P&L */}
       <section className="hero" aria-label="Today's P&L">
@@ -62,7 +62,7 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
             <div className="title">Auto-execute {autoTrader.enabled && <span className="chip up">ON</span>}</div>
             <div className="desc">{autoTrader.enabled ? `Confirmed setups are placed on the paper Smart Scalper every minute (${data.config.underlyings.join(", ")}).` : "Off: setups are scanned and shown, not placed."}</div>
           </div>
-          <Switch on={autoTrader.enabled} disabled={!engine || busy === "auto"} label="Auto-execute" onChange={onAuto} />
+          <Switch on={autoTrader.enabled} disabled={(!engine && !nativeApp) || busy === "auto"} label="Auto-execute" onChange={onAuto} />
         </div>
         {lastEvent && <div className="event-line"><span className="t num">{istTime(lastEvent.at)}</span><span>{lastEvent.index !== "ALL" && <b>{lastEvent.index} · </b>}{lastEvent.text}</span></div>}
       </section>
