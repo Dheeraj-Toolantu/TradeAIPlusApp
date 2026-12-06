@@ -5,7 +5,7 @@ import { setEngineGate } from "../../../server/src/lib/engine-gate";
 import { configurePdlBfRunner } from "../../../server/src/pdl-bf/runner";
 import { ensureScalperMonitor } from "../../../server/src/pdl-bf/scalper-monitor";
 import { ensurePdlAutoTrader, setPdlAutoScan, setPdlAutoTrader } from "../../../server/src/pdl-bf/auto-trader";
-import { tokenExpiry, validateGrowwInput } from "../../../server/src/lib/groww-credentials";
+import { requireAllThree, tokenExpiry, validateGrowwInput } from "../../../server/src/lib/groww-credentials";
 import { ApiError, pdlBfAction, pdlBfDashboardPayload, pdlBfJournalCsv } from "../../../server/src/api";
 import { deviceGroww, saveDeviceGroww } from "./env";
 import { nativeFetch } from "./native-http";
@@ -59,10 +59,12 @@ export async function localAction(body: Record<string, unknown>): Promise<Record
         // A new token alone keeps the saved key / secret (they renew the token when it expires).
         const previous = deviceGroww();
         const keepPair = !checked.apiKey && previous?.apiKey && previous.apiSecret;
-        saveDeviceGroww({
+        const values = {
           apiKey: checked.apiKey || (keepPair ? previous.apiKey : undefined), apiSecret: checked.apiSecret || (keepPair ? previous.apiSecret : undefined),
-          accessToken: checked.accessToken || (checked.apiKey ? undefined : previous?.accessToken), updatedAt: new Date().toISOString(),
-        });
+          accessToken: checked.accessToken || previous?.accessToken,
+        };
+        try { requireAllThree(values); } catch (error) { throw new ApiError(400, error instanceof Error ? error.message : "Enter all three"); }
+        saveDeviceGroww({ ...values, updatedAt: new Date().toISOString() });
       }
       return { credentials: credentials(), summary: body.clear === true ? "Groww credentials removed from this phone" : "Groww credentials saved on this phone" };
     }

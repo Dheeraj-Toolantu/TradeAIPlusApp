@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "./firebase";
-import { tokenExpiry, validateGrowwInput } from "./groww-credentials";
+import { requireAllThree, tokenExpiry, validateGrowwInput } from "./groww-credentials";
 export { tokenExpiry, validateGrowwInput };
 
 /**
@@ -151,7 +151,8 @@ export async function setGrowwCredentials(input: { apiKey?: unknown; apiSecret?:
     let previous: { apiKey?: string; apiSecret?: string; accessToken?: string } = {};
     try { if (stored.groww) previous = JSON.parse(unseal(stored.groww, key)); } catch { previous = {}; }
     const keepPair = !apiKey && previous.apiKey && previous.apiSecret;
-    const values = { apiKey: apiKey || (keepPair ? previous.apiKey : undefined), apiSecret: apiSecret || (keepPair ? previous.apiSecret : undefined), accessToken: accessToken || (apiKey ? undefined : previous.accessToken) };
+    const values = { apiKey: apiKey || (keepPair ? previous.apiKey : undefined), apiSecret: apiSecret || (keepPair ? previous.apiSecret : undefined), accessToken: accessToken || previous.accessToken };
+    requireAllThree(values);
     stored = { ...stored, groww: { ...seal(JSON.stringify(values), key), keyHint: (values.apiKey || values.accessToken || "").slice(-4), tokenExpiresAt: values.accessToken ? tokenExpiry(values.accessToken) : expiresAt, updatedAt: new Date().toISOString() } };
   }
   await storage.save(stored);

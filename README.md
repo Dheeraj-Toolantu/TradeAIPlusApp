@@ -103,9 +103,11 @@ firebase login
 - **Install:** each push builds an APK on GitHub Actions (workflow "Android APK"). Download it from the
   `android-latest` release, or from the run's artifacts. Then open it on the phone and allow installs
   from that source. Every build is signed with the same key, so new versions install over the old one.
-- **First run:** go to Settings → Connections and enter your Groww API key and secret, or an
-  **access token**. For the token, tap **Scan** to read its QR code with the camera, or **Paste**.
-  These are stored only on that phone.
+- **First run:** go to Settings → Connections and enter all three Groww values together:
+  `GROWW_ACCESS_TOKEN`, `GROWW_API_KEY` and `GROWW_API_SECRET`. For the token, tap **Scan** to read its
+  QR code with the camera, or **Paste**. The app connects with the token. When the token expires, the
+  key and secret renew it. Later, you can replace the daily token on its own. All three stay on that
+  phone.
 - **Auto-scan** scans every index every 5 seconds in market hours. It reuses cached Groww data and
   stays within Groww's rate limit, and it steps aside while the minute's entry pass runs.
 - **Auto-enter** (formerly "Enable trading") places confirmed setups.

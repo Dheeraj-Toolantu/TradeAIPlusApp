@@ -207,7 +207,11 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
     if (token.trim()) payload.accessToken = token.trim();
     if (await onCredentials(payload)) { setApiKey(""); setApiSecret(""); setToken(""); setTokenNote(""); }
   };
-  const canSaveGroww = Boolean(((apiKey.trim() && apiSecret.trim()) || (!apiKey.trim() && !apiSecret.trim() && token.trim())) || (apiKey.trim() && apiSecret.trim() && token.trim()));
+  // All three are used together. Once saved, any one can be replaced on its own (e.g. the daily token);
+  // the key and secret always go together.
+  const savedAll = Boolean(groww.hasToken && groww.hasKey);
+  const pairOk = Boolean(apiKey.trim()) === Boolean(apiSecret.trim());
+  const canSaveGroww = pairOk && (savedAll ? Boolean(token.trim() || apiKey.trim()) : Boolean(token.trim() && apiKey.trim() && apiSecret.trim()));
   const tokenState = groww.tokenExpiresAt ? (groww.tokenExpiresAt > Date.now() ? `access token valid until ${istDateTime(new Date(groww.tokenExpiresAt).toISOString())} IST` : "access token EXPIRED") : groww.hasToken ? "access token saved" : null;
   const saveCode = async () => {
     if (code.trim().length < 6) return setCodeProblem("Use at least 6 characters.");
@@ -218,15 +222,17 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
     <Group title="Connections & security">
       <Field label="Groww API" hint={growwHint}><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not set"}</span></Field>
       <div className="cred">
-        <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-key" aria-label="Groww API key" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
-        <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-secret" aria-label="Groww API secret" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
-        <div className="or">or access token</div>
+        <label className="cred-label" htmlFor="groww-token">GROWW_ACCESS_TOKEN</label>
         <div className="cred-row">
-          <input type="password" autoComplete="off" spellCheck={false} placeholder="Groww access token" aria-label="Groww access token" value={token} onChange={(event) => { setToken(event.target.value); setTokenNote(""); }} />
+          <input id="groww-token" type="password" autoComplete="off" spellCheck={false} placeholder={groww.hasToken ? "Saved · enter a new token to replace" : "Access token"} aria-label="GROWW_ACCESS_TOKEN" value={token} onChange={(event) => { setToken(event.target.value); setTokenNote(""); }} />
           {qrScanSupported() && <button className="btn sm" type="button" onClick={() => void scan()}>Scan</button>}
           <button className="btn sm" type="button" onClick={() => void paste()}>Paste</button>
         </div>
-        {(tokenNote || tokenState) && <small className={tokenNote || /EXPIRED/.test(tokenState ?? "") ? "warn-text" : "muted small"}>{tokenNote || `Saved: ${tokenState}${groww.hasKey ? " · the API key renews it" : " · it expires daily; add the key + secret to renew it automatically"}`}</small>}
+        <label className="cred-label" htmlFor="groww-key">GROWW_API_KEY</label>
+        <input id="groww-key" type="password" autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API key"} aria-label="GROWW_API_KEY" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+        <label className="cred-label" htmlFor="groww-secret">GROWW_API_SECRET</label>
+        <input id="groww-secret" type="password" autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API secret"} aria-label="GROWW_API_SECRET" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
+        {(tokenNote || tokenState) && <small className={tokenNote || /EXPIRED/.test(tokenState ?? "") ? "warn-text" : "muted small"}>{tokenNote || `Saved: ${tokenState}${groww.hasKey ? " · GROWW_API_KEY + SECRET renew it" : ""}`}</small>}
         {!groww.canSave && <small className="warn-text">The server has no encryption key (SETTINGS_KEY), so credentials cannot be saved here. Re-run deploy.sh.</small>}
         <div className="cred-actions">
           {(groww.source === "app" || groww.source === "device") && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}

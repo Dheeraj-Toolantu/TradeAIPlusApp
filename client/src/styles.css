@@ -339,3 +339,4 @@ button { cursor: pointer; }
 .cred-row input { flex: 1; min-width: 0; }
 .cred-row .btn { flex: none; height: 42px; }
 .cred .or { text-align: center; font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.cred-label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; color: var(--text-2); margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

@@ -18,8 +18,8 @@ export function validateGrowwInput(input: { apiKey?: unknown; apiSecret?: unknow
   const apiSecret = String(input.apiSecret ?? "").trim();
   const accessToken = String(input.accessToken ?? "").trim().replace(/^Bearer\s+/i, "");
   const pair = Boolean(apiKey || apiSecret);
-  if (pair && (apiKey.length < 8 || apiSecret.length < 8)) throw new Error("Enter both the Groww API key and the API secret (or only an access token).");
-  if (!pair && !accessToken) throw new Error("Enter the Groww API key and secret, or an access token.");
+  if (pair && (apiKey.length < 8 || apiSecret.length < 8)) throw new Error("Enter both GROWW_API_KEY and GROWW_API_SECRET.");
+  if (!pair && !accessToken) throw new Error("Enter GROWW_ACCESS_TOKEN, GROWW_API_KEY and GROWW_API_SECRET.");
   if ([apiKey, apiSecret, accessToken].some((value) => value.length > 8192 || /\s/.test(value))) throw new Error("That does not look like a Groww key / token (no spaces allowed).");
   if (accessToken && accessToken.length < 20) throw new Error("That access token is too short.");
   const expiresAt = accessToken ? tokenExpiry(accessToken) : null;
@@ -27,3 +27,9 @@ export function validateGrowwInput(input: { apiKey?: unknown; apiSecret?: unknow
   return { apiKey, apiSecret, accessToken, expiresAt };
 }
 
+
+/** All three are used together: the access token to connect, the key + secret to renew it when it expires. */
+export function requireAllThree(values: { apiKey?: string; apiSecret?: string; accessToken?: string }) {
+  const missing = [!values.accessToken && "GROWW_ACCESS_TOKEN", !values.apiKey && "GROWW_API_KEY", !values.apiSecret && "GROWW_API_SECRET"].filter(Boolean);
+  if (missing.length) throw new Error(`Enter ${missing.join(", ")} (all three are needed).`);
+}
