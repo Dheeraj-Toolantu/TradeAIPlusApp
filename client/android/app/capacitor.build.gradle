@@ -9,7 +9,8 @@ android {
 
 dependencies {
     implementation project(':capacitor-community-keep-awake')
-    implementation project(':capacitor-mlkit-barcode-scanning')
+    implementation project(':capacitor-mlkit-text-recognition')
+    implementation project(':capacitor-camera')
     implementation project(':capacitor-clipboard')
     implementation project(':capacitor-local-notifications')
 

@@ -1,33 +1,43 @@
 import { Capacitor } from "@capacitor/core";
 import { Clipboard } from "@capacitor/clipboard";
-import { BarcodeFormat, BarcodeScanner } from "@capacitor-mlkit/barcode-scanning";
+import { Camera } from "@capacitor/camera";
+import { TextRecognition } from "@capacitor-mlkit/text-recognition";
 
 /**
- * Reading the Groww access token without typing it: scan a QR code with the camera, or paste.
- * Android: Google's code scanner (ML Kit, no camera permission needed). Browser: BarcodeDetector +
- * the camera, where the browser supports it (see QrScanSheet).
+ * Reading the Groww values without typing them: photograph the text (or pick a screenshot) and read it
+ * on the phone with Google ML Kit text recognition (works offline), or paste. Android app only.
  */
 const native = Capacitor.isNativePlatform();
-export const browserQrSupported = () => !native && "BarcodeDetector" in window && Boolean(navigator.mediaDevices?.getUserMedia);
-export const qrScanSupported = () => native || browserQrSupported();
+export const textScanSupported = () => native;
 
-/** Android: scans one QR code and returns its text (null when cancelled). */
-export async function scanQrNative(): Promise<string | null> {
-  const { supported } = await BarcodeScanner.isSupported();
-  if (!supported) throw new Error("This phone cannot scan codes (no Google Play services).");
-  const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
-  if (!available) {
-    await BarcodeScanner.installGoogleBarcodeScannerModule();
-    throw new Error("Installing Google's code scanner… try Scan again in a few seconds.");
-  }
+/** Takes a photo (camera) or picks a screenshot (photos) and returns the text in it; null when cancelled. */
+export async function readTextFromImage(source: "camera" | "photos"): Promise<string | null> {
+  let uri: string | undefined;
   try {
-    const { barcodes } = await BarcodeScanner.scan({ formats: [BarcodeFormat.QrCode, BarcodeFormat.DataMatrix, BarcodeFormat.Pdf417, BarcodeFormat.Aztec] });
-    const value = barcodes[0]?.rawValue || barcodes[0]?.displayValue || "";
-    return value.trim() || null;
+    if (source === "camera") uri = (await Camera.takePhoto({ quality: 100, correctOrientation: true })).uri;
+    else uri = (await Camera.chooseFromGallery({ limit: 1, allowMultipleSelection: false })).results[0]?.uri;
   } catch (error) {
     if (error instanceof Error && /cancel/i.test(error.message)) return null;
     throw error;
   }
+  if (!uri) return null;
+  const { text } = await TextRecognition.processImage({ path: uri });
+  return text.trim() || null;
+}
+
+/**
+ * The value for one field out of recognised text. Text recognition breaks long values over lines and
+ * may add spaces, so a token is looked for with all whitespace removed; a key / secret is the longest
+ * key-like word. Labelled text (GROWW_API_KEY: …) is handled by extractGrowwFields first.
+ */
+export function valueFromText(field: "token" | "key" | "secret", text: string): string {
+  if (field === "token") {
+    const compact = text.replace(/\s+/g, "");
+    const jwt = compact.match(/[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/);
+    if (jwt) return jwt[0];
+  }
+  const words = text.split(/\s+/).map((word) => word.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9=]+$/g, "")).filter((word) => /^[A-Za-z0-9_\-.+/=]{12,}$/.test(word));
+  return words.sort((left, right) => right.length - left.length)[0] ?? "";
 }
 
 export async function pasteText(): Promise<string> {

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ago, api, istDateTime, nativeApp, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
 import { Icon, Switch } from "../components/ui";
-import { QrScanSheet } from "../components/QrScanSheet";
 import { notificationsSupported, notifySetting, requestNotificationPermission } from "../notify";
-import { browserQrSupported, extractGrowwFields, extractToken, pasteText, qrScanSupported, scanQrNative } from "../scan";
+import { extractGrowwFields, extractToken, pasteText, readTextFromImage, textScanSupported, valueFromText } from "../scan";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
@@ -201,11 +200,12 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
     <button className="btn sm eye-btn" type="button" aria-label={`${shown[field] ? "Hide" : "Show"} ${label}`} aria-pressed={shown[field]} onClick={() => void toggleShow(field)}>{shown[field] ? Icon.eyeOff : Icon.eye}</button>
   );
   const [tokenNote, setTokenNote] = useState("");
-  const [qrFor, setQrFor] = useState<"token" | "key" | "secret" | null>(null);
+  const [scanFor, setScanFor] = useState<"token" | "key" | "secret" | null>(null);
+  const [reading, setReading] = useState(false);
   const LABEL = { token: "GROWW_ACCESS_TOKEN", key: "GROWW_API_KEY", secret: "GROWW_API_SECRET" } as const;
   /**
-   * Fills from scanned or pasted text. A code holding several named values (JSON or NAME=value lines)
-   * fills every field it names at once; a bare value goes into the field whose Scan / Paste was tapped.
+   * Fills from read or pasted text. Text naming several values (GROWW_API_KEY: …, JSON, NAME=value)
+   * fills every field it names at once; otherwise the value goes into the field whose Scan / Paste was tapped.
    */
   const fillFrom = (field: "token" | "key" | "secret", text: string | null) => {
     if (!text) return;
@@ -215,23 +215,26 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
     if (named.apiKey) { setApiKey(named.apiKey); filled.push(LABEL.key); }
     if (named.apiSecret) { setApiSecret(named.apiSecret); filled.push(LABEL.secret); }
     if (!filled.length) {
-      const value = field === "token" ? extractToken(text) : text.trim();
-      if (!value) return setTokenNote("Nothing readable in that code.");
+      const value = valueFromText(field, text) || (field === "token" ? extractToken(text) : text.trim());
+      if (!value) return setTokenNote("No value found in that text.");
       if (field === "token") setToken(value); else if (field === "key") setApiKey(value); else setApiSecret(value);
       filled.push(LABEL[field]);
     }
     setTokenNote(`Filled ${filled.join(", ")}. Check with the eye, then tap Save.`);
   };
-  const scan = async (field: "token" | "key" | "secret") => {
-    setTokenNote("");
-    if (browserQrSupported()) return setQrFor(field);
-    try { fillFrom(field, await scanQrNative()); } catch (error) { setTokenNote(error instanceof Error ? error.message : "Scan failed"); }
+  const readText = async (field: "token" | "key" | "secret", source: "camera" | "photos") => {
+    setScanFor(null); setTokenNote(""); setReading(true);
+    try {
+      const text = await readTextFromImage(source);
+      if (text) fillFrom(field, text);
+    } catch (error) { setTokenNote(error instanceof Error ? `Could not read the text: ${error.message}` : "Could not read the text"); }
+    finally { setReading(false); }
   };
   const paste = async (field: "token" | "key" | "secret") => {
     try { fillFrom(field, await pasteText()); } catch { setTokenNote("Could not read the clipboard. Long-press the field and paste instead."); }
   };
-  const scanButton = (field: "token" | "key" | "secret") => qrScanSupported() && (
-    <button className="btn sm eye-btn" type="button" aria-label={`Scan ${LABEL[field]}`} title="Scan QR code" onClick={() => void scan(field)}>{Icon.qr}</button>
+  const scanButton = (field: "token" | "key" | "secret") => textScanSupported() && (
+    <button className="btn sm eye-btn" type="button" disabled={reading} aria-label={`Scan ${LABEL[field]}`} title="Read the text with the camera" onClick={() => { setTokenNote(""); setScanFor(field); }}>{Icon.scanText}</button>
   );
   const pasteButton = (field: "token" | "key" | "secret") => (
     <button className="btn sm eye-btn" type="button" aria-label={`Paste ${LABEL[field]}`} title="Paste" onClick={() => void paste(field)}>{Icon.paste}</button>
@@ -301,7 +304,21 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
       )}
       {accessCode.set && <Field label="This device" hint="Forget the access code here; the app asks for it again"><button className="btn sm" onClick={onLock}>Lock</button></Field>}
       </>}
-      {qrFor && <QrScanSheet onResult={(text) => { const field = qrFor; setQrFor(null); fillFrom(field, text); }} onClose={() => setQrFor(null)} />}
+      {scanFor && (
+        <div className="sheet-backdrop" onClick={() => setScanFor(null)}>
+          <div className="sheet" role="dialog" aria-modal="true" aria-label="Read text" onClick={(event) => event.stopPropagation()}>
+            <div className="grab" />
+            <h3>Read {LABEL[scanFor]} from text</h3>
+            <p>Take a photo of the screen or paper showing it, or pick a screenshot (sharpest). If the text also shows the other values with their names, they are filled too. Check the result with the eye before saving.</p>
+            <div className="actions" style={{ flexDirection: "column" }}>
+              <button className="btn primary block" onClick={() => void readText(scanFor, "camera")}>Take a photo</button>
+              <button className="btn block" onClick={() => void readText(scanFor, "photos")}>Choose a screenshot</button>
+              <button className="btn ghost block" onClick={() => setScanFor(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {reading && <div className="toast">Reading the text…</div>}
     </Group>
   );
 }

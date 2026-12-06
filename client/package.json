@@ -11,8 +11,9 @@
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^8.0.1",
-    "@capacitor-mlkit/barcode-scanning": "^8.2.2",
+    "@capacitor-mlkit/text-recognition": "^8.2.2",
     "@capacitor/android": "^9.1.0",
+    "@capacitor/camera": "^9.0.0",
     "@capacitor/clipboard": "^9.0.2",
     "@capacitor/core": "^9.1.0",
     "@capacitor/local-notifications": "^9.0.0",
