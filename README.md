@@ -1,0 +1,44 @@
+# TradeAI+ · PDL-BF mobile
+
+A mobile-first algo trading app for **PDL-BF: Previous Day / 4H Low Breakdown Failure**, built with
+Node.js (Express) and React. It runs the **same strategy logic** as TradePlusAI and uses the **same
+Firestore database**.
+
+## Screens
+Use the bottom tab bar to switch screens. **Scanner** is the home screen.
+
+| Tab | What it shows |
+|---|---|
+| **Scanner** (home) | Today's P&L (realised + unrealised), the auto-execute switch, open positions (SL/target bar, T1/T2 ladder, Exit) and the live scanner for NIFTY / BANKNIFTY / SENSEX |
+| **Signals** | Confirmed breakdown failures with entry validation, plus the alert feed |
+| **Journal** | Performance (net P&L, win rate, profit factor, drawdown, by level / trade), the trade log, CSV export and **Replay recent days** |
+| **Settings** | Every strategy parameter (saved to `settings/pdlBfConfig`) and the engine / feed status |
+
+## Same strategy as TradePlusAI
+These files are copied **unchanged** from TradePlusAI (only import paths differ):
+
+- `server/src/strategy/pdl-bf-engine.ts` contains the levels, the state machine, entry validation, sizing and strike scoring.
+- `server/src/strategy/pdl-bf-journal.ts` and `pdl-bf-backtest.ts` handle the journal, performance and the replay.
+- `server/src/paper/smart-scalper.ts` and `scalper-trail.ts` handle the paper fills, the fixed stop and target, the trade 2 T1/T2 ladder, trailing and square-off.
+- `server/src/pdl-bf/journal-store.ts` and `server/src/lib/firestore-orders.ts` are the Firestore persistence.
+
+The runner, exit monitor and auto-trader are ported with only their data sources changed: they call
+Groww directly instead of the Next.js routes. TradePlusAI's PDL-BF test suites are ported to
+`server/test`. That includes the 4,000-session check of the engine against an independent
+re-implementation of the rules. Run them with `npm test`.
+
+## Run
+```bash
+npm install
+cp .env.example server/.env   # add Groww credentials
+npm run dev                   # API :4000 + app :5173 (open on your phone via your LAN IP)
+```
+Production: `npm run build && npm start`. The server serves the built app on `PORT`. On a phone,
+use "Add to Home Screen" to install it as an app.
+
+## ⚠️ One engine at a time
+This server and the TradePlusAI web app share the same database. Only one of them should auto-execute
+PDL-BF, or the same setup can be placed twice. To run this app alongside an active web engine, set
+`ENGINE=off` (viewer mode). This app's auto-execute switch is stored separately in
+`settings/pdlBfMobileAutoTrader`. This app also restores and manages only PDL-BF positions. All
+trading is **paper** only.

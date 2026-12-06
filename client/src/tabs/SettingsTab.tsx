@@ -1,0 +1,150 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ago, type Dashboard, type PdlBfConfig } from "../api";
+import { Switch } from "../components/ui";
+
+const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
+const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+const toMinutes = (value: string) => { const [h, m] = value.split(":").map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN; };
+
+type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : never }[keyof PdlBfConfig];
+type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
+
+/** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean }) {
+  const [draft, setDraft] = useState<PdlBfConfig>(data.config);
+  const serverConfig = JSON.stringify(data.config);
+  const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
+  // Follow server changes while nothing is being edited.
+  useEffect(() => { if (!dirty) setDraft(JSON.parse(serverConfig) as PdlBfConfig); }, [serverConfig]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const set = <K extends keyof PdlBfConfig>(key: K, value: PdlBfConfig[K]) => setDraft((current) => ({ ...current, [key]: value }));
+  const numberField = (key: NumKey, label: string, hint?: string, step = 1) => (
+    <Field label={label} hint={hint}>
+      <input type="number" inputMode="decimal" step={step} value={Number.isFinite(draft[key]) ? draft[key] : ""} onChange={(event) => set(key, Number(event.target.value) as never)} />
+    </Field>
+  );
+  const boolField = (key: BoolKey, label: string, hint?: string) => (
+    <Field label={label} hint={hint}><Switch on={draft[key]} label={label} onChange={(next) => set(key, next as never)} /></Field>
+  );
+  const toggleList = <T extends string>(list: T[], item: T) => (list.includes(item) ? list.filter((value) => value !== item) : [...list, item]);
+
+  return (
+    <>
+      <div>
+        <h1 className="page-title">Settings</h1>
+        <p className="page-sub">PDL-BF strategy · paper trading</p>
+      </div>
+
+      <Group title="Trading">
+        <Field
+          label="Enable trading"
+          hint={data.engine !== "on" ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+        >
+          <Switch on={data.autoTrader.enabled} disabled={data.engine !== "on" || autoBusy} label="Enable trading" onChange={onAuto} />
+        </Field>
+      </Group>
+
+      <div className="card strategy-text">
+        <b style={{ color: "var(--text)" }}>PDL-BF · Previous Day / 4H Low Breakdown Failure</b>
+        <ul>
+          <li>Each option contract's own lows: the previous-day low (PDL, target 1:{draft.riskReward}) and the previous 4-hour candle's low (4H candles 09:15-13:15 and 13:15-15:30, target 1:{draft.fourHourRiskReward}).</li>
+          <li>A breach below the level → wait (no entry) → BUY on the next candle after a completed candle closes back above it. SL = the confirmation candle's low.</li>
+          <li>Two trades on one strike: trade 1 = {draft.trade1Lots} lot on a 5m close back above the level (R:R target); trade 2 = {draft.trade2Lots} lots on a 1m close: 1 lot at +T1 points (stop → breakeven), 1 lot at +T2 or breakeven, the last lot trailed, never below breakeven.</li>
+          <li>Strike = the confirmed one with the best delta / gamma / theta, one per index; {draft.indexMode === "FIRST_CONFIRMED" ? "only the index that confirms first trades until its trades exit" : "every index trades"}. Entries {hhmm(draft.entryStartMinutes)}-{hhmm(draft.entryEndMinutes)} IST, square-off 15:30.</li>
+        </ul>
+      </div>
+
+      <Group title="Engine">
+        <Field label="Trading engine" hint={data.engine === "on" ? "This server scans, places and manages exits" : "Viewer of the shared database"}><span className={`chip ${data.engine === "on" ? "up" : ""}`}>{data.engine === "on" ? "ON" : "VIEWER"}</span></Field>
+        <Field label="Groww market data" hint="Option chain, candles and quotes"><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not configured"}</span></Field>
+        <Field label="Exit monitor" hint={data.monitor.lastError ?? `Last check ${ago(data.monitor.lastTickAt)}`}><span className={`chip ${data.monitor.running ? "up" : ""}`}>{data.monitor.running ? "Running" : "Stopped"}</span></Field>
+        <Field label="Database" hint="Firestore: pdlBfJournal, pdlBfSignals, orders"><span className="chip info">Shared</span></Field>
+      </Group>
+
+      <Group title="Levels & targets">
+        {numberField("riskReward", "PDL target (R:R)", "Target = entry + R:R × risk", 0.1)}
+        {boolField("fourHourEnabled", "Trade the previous 4H low", "Same rules on the previous 4-hour candle's low")}
+        {numberField("fourHourRiskReward", "4H low target (R:R)", undefined, 0.1)}
+        <Field label="Confirmation timeframe" hint="Trade 1 candle (the strategy is defined on 5m)">
+          <select value={draft.timeframeMinutes} onChange={(event) => set("timeframeMinutes", Number(event.target.value))}>{[1, 3, 5, 15].map((value) => <option key={value} value={value}>{value} min</option>)}</select>
+        </Field>
+        {boolField("allowSameCandleConfirmation", "Same-candle confirmation", "A candle that dips below and closes back above confirms itself")}
+      </Group>
+
+      <Group title="Trades & indices">
+        <Field label="Indices"><div className="multi">{INDICES.map((item) => <button key={item} className={draft.underlyings.includes(item) ? "on" : ""} onClick={() => { const next = toggleList(draft.underlyings, item); if (next.length) set("underlyings", next); }}>{item === "BANKNIFTY" ? "BANK" : item}</button>)}</div></Field>
+        <Field label="Option types"><div className="multi">{(["CE", "PE"] as const).map((item) => <button key={item} className={draft.optionTypes.includes(item) ? "on" : ""} onClick={() => { const next = toggleList(draft.optionTypes, item); if (next.length) set("optionTypes", next); }}>{item}</button>)}</div></Field>
+        <Field label="Index mode" hint="First confirmed: the others wait until its trades exit">
+          <select value={draft.indexMode} onChange={(event) => set("indexMode", event.target.value as PdlBfConfig["indexMode"])}><option value="FIRST_CONFIRMED">First confirmed</option><option value="ALL">All indices</option></select>
+        </Field>
+        {numberField("trade1Lots", "Trade 1 lots (5m)")}
+        {boolField("trade2Enabled", "Trade 2 (1m scale-out)")}
+        {numberField("trade2Lots", "Trade 2 lots (1m)")}
+        {numberField("maxTradesPerDay", "Max trades per day")}
+        {boolField("reEntry", "Re-entry", "Allow a new setup cycle on the same contract")}
+        {numberField("maxSetupsPerContract", "Setups per contract", "When re-entry is on")}
+      </Group>
+
+      <Group title="Trade 2 scale-out (premium points)">
+        <div className="scale-grid">
+          <span />
+          <span className="h">T1</span><span className="h">T2</span><span className="h">Trail</span>
+          {INDICES.map((index) => (
+            <ScaleRow key={index} index={index} value={draft.scaleOut[index]} onChange={(next) => set("scaleOut", { ...draft.scaleOut, [index]: next })} />
+          ))}
+        </div>
+      </Group>
+
+      <Group title="Risk">
+        {numberField("maxRiskPerTrade", "Max risk per trade (₹)", "One lot's stop distance must fit", 100)}
+        {numberField("maxDailyLoss", "Max daily loss (₹)", "No new entries after this realised loss", 100)}
+        {numberField("maxLots", "Max lots per trade")}
+      </Group>
+
+      <Group title="Contract filters">
+        {numberField("strikesAroundAtm", "Strikes around ATM")}
+        {numberField("minPremium", "Min premium (₹)")}
+        {numberField("maxPremium", "Max premium (₹)")}
+        {numberField("minVolume", "Min volume", "0 = off", 1000)}
+        {numberField("minOpenInterest", "Min open interest", "0 = off", 1000)}
+        {numberField("maxSpreadPct", "Max bid-ask spread %", undefined, 0.5)}
+        {numberField("maxEntryGapPct", "Max entry gap %", "Above the confirmation close", 0.5)}
+        {numberField("maxBreakdownDepthPct", "Max breakdown depth %", "Deeper invalidates the setup", 1)}
+        {numberField("minBreakdownDepthPct", "Min breakdown depth %", undefined, 0.5)}
+        {numberField("setupTimeoutCandles", "Setup timeout (candles)", "0 = valid all day")}
+        {numberField("minDelta", "Min |delta|", "Strike selection band", 0.05)}
+        {numberField("maxDelta", "Max |delta|", undefined, 0.05)}
+        <Field label="Ranking" hint="Tie-break between setups">
+          <select value={draft.ranking} onChange={(event) => set("ranking", event.target.value)}>
+            {["RELATIVE_VOLUME", "VOLUME", "SPREAD", "RECOVERY_STRENGTH", "BREAKDOWN_DEPTH", "RECOVERY_SPEED", "OPEN_INTEREST"].map((value) => <option key={value} value={value}>{value.replace(/_/g, " ").toLowerCase()}</option>)}
+          </select>
+        </Field>
+      </Group>
+
+      <Group title="Entry window (IST)">
+        <Field label="Entries from"><input type="time" value={hhmm(draft.entryStartMinutes)} onChange={(event) => { const value = toMinutes(event.target.value); if (Number.isFinite(value)) set("entryStartMinutes", value); }} /></Field>
+        <Field label="Entries until"><input type="time" value={hhmm(draft.entryEndMinutes)} onChange={(event) => { const value = toMinutes(event.target.value); if (Number.isFinite(value)) set("entryEndMinutes", value); }} /></Field>
+      </Group>
+
+      {dirty && (
+        <div className="save-bar">
+          <div className="inner">
+            <button className="btn" onClick={() => setDraft(data.config)}>Discard</button>
+            <button className="btn primary block" disabled={saving} onClick={() => void onSave(draft)}>{saving ? "Saving…" : "Save settings"}</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="form-group"><h3>{title}</h3><div className="card flush">{children}</div></section>;
+}
+function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return <div className="field"><div className="label"><b>{label}</b>{hint && <small>{hint}</small>}</div>{children}</div>;
+}
+function ScaleRow({ index, value, onChange }: { index: string; value: { t1Points: number; t2Points: number; trailPoints: number }; onChange: (next: { t1Points: number; t2Points: number; trailPoints: number }) => void }) {
+  const input = (key: keyof typeof value) => <input type="number" inputMode="decimal" aria-label={`${index} ${key}`} value={value[key]} onChange={(event) => onChange({ ...value, [key]: Number(event.target.value) })} />;
+  return <><b>{index === "BANKNIFTY" ? "BANK" : index}</b>{input("t1Points")}{input("t2Points")}{input("trailPoints")}</>;
+}

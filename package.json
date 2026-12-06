@@ -1,0 +1,15 @@
+{
+  "name": "tradeai-plus-app",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TradeAI+ mobile: PDL-BF (Previous Day / 4H Low Breakdown Failure) algo trading app",
+  "workspaces": ["server", "client"],
+  "scripts": {
+    "dev": "npm run dev --workspace=@tradeai/server & npm run dev --workspace=@tradeai/client",
+    "build": "npm run build --workspace=@tradeai/client",
+    "start": "npm run start --workspace=@tradeai/server",
+    "test": "npm test --workspace=@tradeai/server",
+    "typecheck": "npm run typecheck --workspace=@tradeai/server && npm run typecheck --workspace=@tradeai/client"
+  },
+  "engines": { "node": ">=20" }
+}

@@ -1,0 +1,145 @@
+import { useMemo, useState } from "react";
+import { ago, istTime, num, pnlTone, signedInr, type Dashboard, type Position, type ScannerRow } from "../api";
+import { PositionCard } from "../components/PositionCard";
+import { Empty, Icon, KV, LevelChip, StateChip, Switch, TypeChip, stateTone } from "../components/ui";
+
+type Filter = "ALL" | "ACTIVE" | "CONFIRMED" | "CE" | "PE";
+const ACTIVE = new Set(["BREAKDOWN_DETECTED", "WAITING_FOR_RECOVERY", "CONFIRMED", "ENTRY_PENDING", "POSITION_OPEN"]);
+const CONFIRMED = new Set(["CONFIRMED", "ENTRY_PENDING", "POSITION_OPEN", "TARGET_HIT", "STOPLOSS_HIT"]);
+
+type Props = {
+  data: Dashboard;
+  index: string;
+  setIndex: (index: string) => void;
+  onAuto: (enabled: boolean) => void;
+  onExit: (position: Position | "ALL") => void;
+  onScan: (index: string) => Promise<void>;
+  busy: string | null;
+};
+
+export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy }: Props) {
+  const [filter, setFilter] = useState<Filter>("ALL");
+  const [open, setOpen] = useState<string | null>(null);
+  const { book, autoTrader } = data;
+  const engine = data.engine === "on";
+  const rows = data.scanner[index] ?? [];
+  const shown = useMemo(() => rows.filter((row) => (
+    filter === "ALL" ? true : filter === "ACTIVE" ? ACTIVE.has(row.state) : filter === "CONFIRMED" ? CONFIRMED.has(row.state) : row.optionType === filter
+  )), [rows, filter]);
+  const counts = { active: rows.filter((row) => ACTIVE.has(row.state)).length, confirmed: rows.filter((row) => CONFIRMED.has(row.state)).length };
+  const lastEvent = autoTrader.events[0];
+  const totalTone = pnlTone(book.total);
+
+  return (
+    <>
+      {!data.groww && <div className="banner warn">⚠️ <span>Groww credentials are not configured on the server: the scanner needs the live option chain. Set <b>GROWW_API_KEY</b> / <b>GROWW_API_SECRET</b> (or <b>GROWW_ACCESS_TOKEN</b>).</span></div>}
+      {data.safety && <div className="banner down">⛔ <span>{data.safety}. New entries are blocked; exits still run.</span></div>}
+      {!engine && <div className="banner info">ℹ️ <span>Viewer mode: this server reads the shared database; the TradePlusAI engine places and manages trades.</span></div>}
+
+      {/* Today's P&L */}
+      <section className="hero" aria-label="Today's P&L">
+        <div className="hero-top">
+          <span className="hero-label">Today's P&L · PDL-BF</span>
+          <span className="pill paper"><span className="dot" />Paper</span>
+        </div>
+        <div className={`hero-value num ${totalTone}`}>{signedInr(book.total)}</div>
+        <div className="hero-split num">
+          <span>Realised <b className={pnlTone(book.realized)}>{signedInr(book.realized)}</b></span>
+          <span>Unrealised <b className={pnlTone(book.unrealized)}>{signedInr(book.unrealized)}</b></span>
+        </div>
+        <div className="hero-stats">
+          <div className="hero-stat"><div className="k">Trades</div><div className="v num">{book.trades}</div></div>
+          <div className="hero-stat"><div className="k">Open</div><div className="v num">{data.positions.length}</div></div>
+          <div className="hero-stat"><div className="k">W / L</div><div className="v num">{book.wins}/{book.losses}</div></div>
+          <div className="hero-stat"><div className="k">Win %</div><div className="v num">{num(book.winRate, 0)}</div></div>
+        </div>
+      </section>
+
+      {/* Auto-execute */}
+      <section className="card">
+        <div className="toggle-row">
+          <div className="text">
+            <div className="title">Auto-execute {autoTrader.enabled && <span className="chip up">ON</span>}</div>
+            <div className="desc">{autoTrader.enabled ? `Confirmed setups are placed on the paper Smart Scalper every minute (${data.config.underlyings.join(", ")}).` : "Off: setups are scanned and shown, not placed."}</div>
+          </div>
+          <Switch on={autoTrader.enabled} disabled={!engine || busy === "auto"} label="Auto-execute" onChange={onAuto} />
+        </div>
+        {lastEvent && <div className="event-line"><span className="t num">{istTime(lastEvent.at)}</span><span>{lastEvent.index !== "ALL" && <b>{lastEvent.index} · </b>}{lastEvent.text}</span></div>}
+      </section>
+
+      {/* Positions */}
+      <div className="section-head">
+        <h2>Open positions <span className="count">{data.positions.length}</span></h2>
+        {engine && data.positions.length > 1 && <button className="btn sm danger" onClick={() => onExit("ALL")}>Exit all</button>}
+      </div>
+      {data.positions.length ? (
+        <div className="list">{data.positions.map((position) => <PositionCard key={position.id} position={position} canExit={engine} onExit={onExit} />)}</div>
+      ) : (
+        <Empty glyph="📭">No open PDL-BF positions. Entry window {data.entryWindow}.</Empty>
+      )}
+
+      {/* Scanner */}
+      <div className="section-head">
+        <h2>Scanner <span className="count">{rows.length}</span></h2>
+        <button className={`btn sm ${busy === `scan:${index}` ? "" : "ghost"}`} disabled={busy === `scan:${index}` || !data.groww} onClick={() => void onScan(index)}>
+          {busy === `scan:${index}` ? "Scanning…" : <>{Icon.refresh} Scan now</>}
+        </button>
+      </div>
+      <div className="segmented">
+        {data.config.underlyings.map((item) => {
+          const hot = (data.scanner[item] ?? []).filter((row) => ACTIVE.has(row.state)).length;
+          return <button key={item} className={index === item ? "active" : ""} onClick={() => setIndex(item)}>{item}{hot ? <span className="chip warn" style={{ marginLeft: 6, padding: "1px 6px" }}>{hot}</span> : null}</button>;
+        })}
+      </div>
+      <div className="row-between small muted">
+        <span>Last scan {ago(data.lastScanAt[index])}</span>
+        <span>{counts.active} active · {counts.confirmed} confirmed</span>
+      </div>
+      <div className="filters" role="group" aria-label="Filter scanner rows">
+        {([["ALL", "All"], ["ACTIVE", "Active"], ["CONFIRMED", "Confirmed"], ["CE", "Calls"], ["PE", "Puts"]] as Array<[Filter, string]>).map(([value, label]) => (
+          <button key={value} className={`filter ${filter === value ? "active" : ""}`} onClick={() => setFilter(value)}>{label}</button>
+        ))}
+      </div>
+      {shown.length ? (
+        <div className="scan-list">{shown.map((row) => <ScanRow key={row.symbol} row={row} open={open === row.symbol} onToggle={() => setOpen(open === row.symbol ? null : row.symbol)} />)}</div>
+      ) : (
+        <Empty glyph="🛰️">{rows.length ? "No contracts match this filter." : "No scan yet for this index (needs market hours and the Groww feed)."}</Empty>
+      )}
+      {data.strikeSelection[index] && <div className="card tight small muted"><b className="flat">Strike selection · </b>{data.strikeSelection[index]}</div>}
+    </>
+  );
+}
+
+function ScanRow({ row, open, onToggle }: { row: ScannerRow; open: boolean; onToggle: () => void }) {
+  const tone = stateTone(row.state);
+  const cls = row.state === "ENTRY_PENDING" || row.state === "POSITION_OPEN" || row.state === "CONFIRMED" ? "go" : tone === "warn" ? "hot" : "";
+  // How close the premium is to its PDL (100% = at / below it).
+  const proximity = row.pdl && row.ltp ? Math.min(100, Math.max(0, 100 - ((row.ltp - row.pdl) / row.pdl) * 100 * 5)) : 0;
+  return (
+    <button className={`scan-row ${cls}`} onClick={onToggle} aria-expanded={open}>
+      <div className="scan-top">
+        <span className="strike num">{row.strike}</span>
+        <TypeChip type={row.optionType} />
+        <StateChip state={row.state} />
+        <span className="ltp num">{num(row.ltp)}<div className="tiny muted" style={{ fontWeight: 500 }}>LTP</div></span>
+      </div>
+      {row.state !== "EXCLUDED" && (
+        <div className="scan-levels">
+          <KV k="PDL" v={num(row.pdl)} tone={row.ltp !== null && row.pdl !== null && row.ltp < row.pdl ? "down" : ""} />
+          <KV k="4H low" v={num(row.p4hl)} tone={row.ltp !== null && row.p4hl !== null && row.ltp < row.p4hl ? "down" : ""} />
+          <KV k="Breakdown low" v={num(row.breakdownLow)} />
+        </div>
+      )}
+      {row.state === "SCANNING" && proximity > 0 && <div className="proximity" title="Distance to PDL"><i style={{ width: `${proximity}%` }} /></div>}
+      {row.note && <div className={`scan-note ${open ? "" : "clamp"}`}>{row.levelKind && <><LevelChip kind={row.levelKind} />{" "}</>}{row.note}</div>}
+      {open && (
+        <div className="details">
+          <div className="line"><span>Symbol</span><span>{row.symbol}</span></div>
+          <div className="line"><span>Expiry</span><span>{row.expiry}</span></div>
+          <div className="line"><span>Prev session</span><span>{row.previousSessionDate ?? "--"} · H {num(row.pdh)} · C {num(row.pdc)}</span></div>
+          <div className="line"><span>Updated</span><span>{istTime(row.updatedAt)} IST</span></div>
+        </div>
+      )}
+    </button>
+  );
+}
