@@ -72,17 +72,40 @@ export type BacktestResult = {
   skipped: Array<{ date: string; symbol: string; reason: string }>; trades: JournalEntry[]; performance: Performance; assumptions: string[];
 };
 
+/** The access code is kept on this device only (localStorage) and sent as a header, never in a URL. */
+const CODE_KEY = "tradeai-access-code";
+export const accessCode = {
+  get: () => localStorage.getItem(CODE_KEY) ?? "",
+  set: (code: string) => localStorage.setItem(CODE_KEY, code),
+  clear: () => localStorage.removeItem(CODE_KEY),
+};
+export class LockedError extends Error { constructor() { super("Access code required"); this.name = "LockedError"; } }
+
 async function call<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
+  const response = await fetch(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", "X-Access-Code": accessCode.get(), ...(init?.headers ?? {}) } });
+  if (response.status === 401) throw new LockedError();
   const body = await response.json().catch(() => ({})) as T & { error?: string };
   if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
   return body;
 }
 
+/** Downloads the journal CSV (fetched with the access-code header). */
+async function downloadCsv() {
+  const response = await fetch("/api/pdl-bf/journal.csv", { cache: "no-store", headers: { "X-Access-Code": accessCode.get() } });
+  if (response.status === 401) throw new LockedError();
+  if (!response.ok) throw new Error(`CSV download failed (${response.status})`);
+  const url = URL.createObjectURL(await response.blob());
+  const link = Object.assign(document.createElement("a"), { href: url, download: `pdl-bf-journal-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
 export const api = {
   dashboard: () => call<Dashboard>("/api/pdl-bf"),
   action: <T = Record<string, unknown>>(action: string, payload: Record<string, unknown> = {}) => call<T & { error?: string; summary?: string }>("/api/pdl-bf", { method: "POST", body: JSON.stringify({ action, ...payload }) }),
-  csvUrl: "/api/pdl-bf/journal.csv",
+  downloadCsv,
 };
 
 // ---- formatting ------------------------------------------------------------------------------

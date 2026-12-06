@@ -10,7 +10,7 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
@@ -59,6 +59,7 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: 
         <Field label="Groww market data" hint="Option chain, candles and quotes"><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not configured"}</span></Field>
         <Field label="Exit monitor" hint={data.monitor.lastError ?? `Last check ${ago(data.monitor.lastTickAt)}`}><span className={`chip ${data.monitor.running ? "up" : ""}`}>{data.monitor.running ? "Running" : "Stopped"}</span></Field>
         <Field label="Database" hint="Firestore: pdlBfJournal, pdlBfSignals, orders"><span className="chip info">Shared</span></Field>
+        <Field label="This device" hint="Forget the access code (the hosted app asks for it again)"><button className="btn sm" onClick={onLock}>Lock</button></Field>
       </Group>
 
       <Group title="Levels & targets">

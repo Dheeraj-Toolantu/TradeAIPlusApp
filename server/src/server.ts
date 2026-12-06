@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from "express";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,9 @@ import { optionChain, optionHistory, safeMarketDataError } from "./groww/market-
  * ENGINE=on (default): this server scans, auto-executes (when switched on) and manages exits.
  * ENGINE=off: a viewer of the same Firestore database (e.g. while the TradePlusAI web app is the engine):
  *   no auto-execution or exit monitor; positions are read from the orders collection.
+ *
+ * APP_ACCESS_CODE: when set, every /api call except /api/health needs it (header X-Access-Code).
+ * It is required on Cloud Run (K_SERVICE is set there): a public URL must never control trading.
  */
 const ENGINE_ON = process.env.ENGINE !== "off";
 const SCAN_EVERY_MS = 60_000;
@@ -32,8 +36,24 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 configurePdlBfRunner({});
 if (ENGINE_ON) { ensureScalperMonitor(); ensurePdlAutoTrader(); }
 
+const ACCESS_CODE = process.env.APP_ACCESS_CODE ?? "";
+if (process.env.K_SERVICE && ACCESS_CODE.length < 6) {
+  console.error("APP_ACCESS_CODE (6+ characters) is required when the server is hosted (Cloud Run). Refusing to start.");
+  process.exit(1);
+}
+const digest = (value: string) => createHash("sha256").update(value).digest();
+const accessOk = (given: string) => timingSafeEqual(digest(given), digest(ACCESS_CODE));
+
 const app = express();
+app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
+app.use("/api", (request, response, next) => {
+  // Live trading data: never cached by Firebase Hosting's CDN or the browser.
+  response.set("Cache-Control", "private, no-store");
+  if (!ACCESS_CODE || request.path === "/health") return next();
+  if (accessOk(String(request.get("x-access-code") ?? ""))) return next();
+  response.status(401).json({ error: "Access code required", locked: true });
+});
 
 app.get("/api/health", (_request, response) => {
   response.json({ ok: true, engine: ENGINE_ON ? "on" : "off", groww: growwConfigured(), marketOpen: marketOpenIst(), monitor: scalperMonitorStatus() });

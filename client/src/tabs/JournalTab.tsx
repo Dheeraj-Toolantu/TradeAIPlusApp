@@ -31,7 +31,7 @@ export function JournalTab({ data, onError }: { data: Dashboard; onError: (messa
           <h1 className="page-title">Journal</h1>
           <p className="page-sub">{data.performance.executedTrades} trades · {data.performance.openTrades} open</p>
         </div>
-        <a className="btn sm" href={api.csvUrl} download>{Icon.download} CSV</a>
+        <button className="btn sm" onClick={() => void api.downloadCsv().catch((error: unknown) => onError(error instanceof Error ? error.message : "CSV download failed"))}>{Icon.download} CSV</button>
       </div>
       <Segmented value={view} onChange={setView} options={[{ value: "trades", label: "Trades" }, { value: "replay", label: "Replay recent days" }]} />
       {view === "trades" ? (

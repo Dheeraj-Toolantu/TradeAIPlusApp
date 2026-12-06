@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, signedInr, type Dashboard, type PdlBfConfig, type Position } from "./api";
+import { accessCode, api, LockedError, signedInr, type Dashboard, type PdlBfConfig, type Position } from "./api";
 import { Icon, Sheet, Toast } from "./components/ui";
 import { ScannerTab } from "./tabs/ScannerTab";
 import { SignalsTab } from "./tabs/SignalsTab";
@@ -26,14 +26,15 @@ export default function App() {
   const [index, setIndex] = useState("NIFTY");
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmExit, setConfirmExit] = useState<Position | "ALL" | null>(null);
+  const [locked, setLocked] = useState(false);
   const inflight = useRef(false);
 
   const load = useCallback(async () => {
     if (inflight.current) return;
     inflight.current = true;
     setLoading(true);
-    try { setData(await api.dashboard()); setError(null); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Server unreachable"); }
+    try { setData(await api.dashboard()); setError(null); setLocked(false); }
+    catch (reason) { if (reason instanceof LockedError) { setLocked(true); return; } setError(reason instanceof Error ? reason.message : "Server unreachable"); }
     finally { inflight.current = false; setLoading(false); }
   }, []);
 
@@ -58,7 +59,7 @@ export default function App() {
   const run = async (key: string, work: () => Promise<string | undefined>) => {
     setBusy(key);
     try { const message = await work(); if (message) notify(message); await load(); return true; }
-    catch (reason) { notify(reason instanceof Error ? reason.message : "Request failed", true); return false; }
+    catch (reason) { if (reason instanceof LockedError) setLocked(true); else notify(reason instanceof Error ? reason.message : "Request failed", true); return false; }
     finally { setBusy(null); }
   };
 
@@ -69,6 +70,9 @@ export default function App() {
     setConfirmExit(null);
     void run("exit", async () => (await api.action(target === "ALL" ? "exitAll" : "exit", target === "ALL" ? {} : { id: target.id })).summary);
   };
+
+  const lock = () => { accessCode.clear(); setData(null); setLocked(true); };
+  if (locked) return <LockScreen onUnlock={(code) => { accessCode.set(code); void load(); }} retry={Boolean(accessCode.get())} />;
 
   const pendingSignals = data?.signals.filter((signal) => signal.state === "CONFIRMED" || signal.state === "ENTRY_PENDING").length ?? 0;
 
@@ -95,7 +99,7 @@ export default function App() {
             {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
-            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} />}
+            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onLock={lock} />}
           </>
         )}
       </main>
@@ -121,6 +125,25 @@ export default function App() {
         />
       )}
       {toast && <Toast text={toast.text} error={toast.error} onDone={() => setToast(null)} />}
+    </div>
+  );
+}
+
+/** Shown when the hosted server asks for its access code (APP_ACCESS_CODE). The code stays on this device. */
+function LockScreen({ onUnlock, retry }: { onUnlock: (code: string) => void; retry: boolean }) {
+  const [code, setCode] = useState("");
+  return (
+    <div className="app">
+      <main className="main lock">
+        <div className="logo" style={{ width: 56, height: 56, fontSize: 18 }}>AI+</div>
+        <h1 className="page-title">TradeAI<span style={{ color: "var(--accent)" }}>+</span> · PDL-BF</h1>
+        <p className="page-sub">Enter the access code to open the trading app.</p>
+        <form className="card" onSubmit={(event) => { event.preventDefault(); if (code.trim()) onUnlock(code.trim()); }}>
+          <input type="password" autoComplete="current-password" autoFocus placeholder="Access code" value={code} onChange={(event) => setCode(event.target.value)} aria-label="Access code" />
+          {retry && <div className="small" style={{ color: "var(--down)", marginTop: 8 }}>That code was not accepted.</div>}
+          <button className="btn primary block" style={{ marginTop: 12 }} type="submit" disabled={!code.trim()}>Unlock</button>
+        </form>
+      </main>
     </div>
   );
 }

@@ -42,3 +42,44 @@ PDL-BF, or the same setup can be placed twice. To run this app alongside an acti
 `ENGINE=off` (viewer mode). This app's auto-execute switch is stored separately in
 `settings/pdlBfMobileAutoTrader`. This app also restores and manages only PDL-BF positions. All
 trading is **paper** only.
+
+## Hosting on Firebase
+- **Firebase Hosting** serves the mobile app at `https://tradeai-pdlbf.web.app`.
+- `/api/**` is forwarded to the trading server on **Cloud Run** (`tradeai-pdlbf`, Mumbai `asia-south1`).
+- Cloud Run keeps exactly one instance always on, with CPU always allocated. The exit monitor and the
+  auto-trader run inside it.
+- Everything stays in the same Firebase project (`tradepulseai-b7687`) and database.
+- Only a new Hosting site is deployed. The TradePlusAI site and the Firestore rules are not touched.
+
+### Requirements
+- The **Blaze** (pay-as-you-go) plan on the project. Cloud Run needs it.
+- The [gcloud CLI](https://cloud.google.com/sdk/docs/install).
+- The Firebase CLI: `npm i -g firebase-tools`.
+
+### Deploy
+```bash
+gcloud auth login
+```
+```bash
+firebase login
+```
+```bash
+./deploy.sh
+```
+- The first run asks for your Groww API key and secret, plus an **access code**. These are stored in
+  Secret Manager.
+- The hosted app asks for the access code once per device, because a public URL must never control
+  trading. Settings → "Lock" forgets it on that device.
+- The server refuses to start on Cloud Run without the access code.
+- Re-run `./deploy.sh` to ship updates.
+- `SITE=my-site ./deploy.sh` uses another Hosting site id, if `tradeai-pdlbf` is taken.
+  Also change `.firebaserc` to match.
+- `ENGINE=off ./deploy.sh` deploys the server as a viewer (see below).
+
+### Costs
+- One always-on instance (1 vCPU, 512 MiB) costs roughly what a small VM does.
+- To change the access code:
+  ```bash
+  printf 'NEWCODE' | gcloud secrets versions add tradeai-access-code --data-file=-
+  ```
+  Then re-run `./deploy.sh`.

@@ -1,0 +1,4 @@
+# Cloud Build upload for `gcloud run deploy --source .` (the Dockerfile only needs the server).
+#!include:.dockerignore
+.git
+node_modules/
