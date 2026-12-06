@@ -86,7 +86,12 @@ export type PdlBfConfig = {
   entryEndMinutes: number;
   /** Minimum candles in the previous session for its low to be trusted (75 in a full NSE session at 5m). */
   minPreviousSessionCandles: number;
-  /** A candle that dips below PDL and closes back above it confirms itself (the breach came first, intrabar). */
+  /**
+   * A candle that dips below the level and closes back above it confirms itself (the breach came first,
+   * intrabar), set per index. allowSameCandleConfirmation is the older single switch: it is kept in step
+   * (on only when every index is on) and seeds the per-index values of a config saved before they existed.
+   */
+  sameCandleConfirmation: Record<PdlBfIndex, boolean>;
   allowSameCandleConfirmation: boolean;
   /** Quotes older than this suspend new entries. */
   maxQuoteAgeSeconds: number;
@@ -106,6 +111,10 @@ export type PdlBfConfig = {
   minDelta: number;
   maxDelta: number;
 };
+export type PdlBfIndex = "NIFTY" | "BANKNIFTY" | "SENSEX";
+/** Whether a contract of this underlying may confirm on its breakdown candle. */
+export const sameCandleAllowed = (config: Pick<PdlBfConfig, "sameCandleConfirmation" | "allowSameCandleConfirmation">, underlying: string) =>
+  config.sameCandleConfirmation?.[underlying.toUpperCase() as PdlBfIndex] ?? config.allowSameCandleConfirmation;
 export type ScaleOut = { t1Points: number; t2Points: number; trailPoints: number };
 
 export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
@@ -137,6 +146,7 @@ export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
   entryStartMinutes: 9 * 60 + 15,
   entryEndMinutes: 15 * 60 + 30,
   minPreviousSessionCandles: 60,
+  sameCandleConfirmation: { NIFTY: true, BANKNIFTY: true, SENSEX: true },
   allowSameCandleConfirmation: true,
   maxQuoteAgeSeconds: 90,
   ranking: "RELATIVE_VOLUME",
@@ -178,6 +188,9 @@ export function pdlBfConfig(input: Partial<Record<keyof PdlBfConfig, unknown>> =
   const optionTypes = Array.isArray(raw.optionTypes) ? [...new Set(raw.optionTypes.map((item) => String(item).toUpperCase()).filter((item): item is "CE" | "PE" => item === "CE" || item === "PE"))] : d.optionTypes;
   const entryStartMinutes = hhmmToMinutes(raw.entryStartMinutes, d.entryStartMinutes);
   const entryEndMinutes = hhmmToMinutes(raw.entryEndMinutes, d.entryEndMinutes);
+  const legacySameCandle = bool(raw.allowSameCandleConfirmation, d.allowSameCandleConfirmation);
+  const savedSameCandle = raw.sameCandleConfirmation && typeof raw.sameCandleConfirmation === "object" ? raw.sameCandleConfirmation as Record<string, unknown> : null;
+  const sameCandleConfirmation = Object.fromEntries((["NIFTY", "BANKNIFTY", "SENSEX"] as const).map((index) => [index, bool(savedSameCandle?.[index], legacySameCandle)])) as Record<PdlBfIndex, boolean>;
   return {
     timeframeMinutes: [1, 3, 5, 15].includes(Number(raw.timeframeMinutes)) ? Number(raw.timeframeMinutes) : d.timeframeMinutes,
     riskReward: clampNum(raw.riskReward, 0.5, 10, d.riskReward),
@@ -204,7 +217,8 @@ export function pdlBfConfig(input: Partial<Record<keyof PdlBfConfig, unknown>> =
     entryStartMinutes: Math.min(entryStartMinutes, entryEndMinutes),
     entryEndMinutes: Math.max(entryStartMinutes, entryEndMinutes),
     minPreviousSessionCandles: Math.floor(clampNum(raw.minPreviousSessionCandles, 1, 400, d.minPreviousSessionCandles)),
-    allowSameCandleConfirmation: bool(raw.allowSameCandleConfirmation, d.allowSameCandleConfirmation),
+    sameCandleConfirmation,
+    allowSameCandleConfirmation: Object.values(sameCandleConfirmation).every(Boolean),
     maxQuoteAgeSeconds: clampNum(raw.maxQuoteAgeSeconds, 5, 3600, d.maxQuoteAgeSeconds),
     ranking: RANKINGS.includes(raw.ranking as PdlBfRanking) ? (raw.ranking as PdlBfRanking) : d.ranking,
     slippagePct: clampNum(raw.slippagePct, 0, 10, d.slippagePct),
@@ -495,7 +509,7 @@ export function evaluateContract(input: EvaluateInput): PdlBfSetup[] {
           note(setup, end, "INVALIDATED", setup.invalidationReason);
           armed = candle.close > pdl;
           if (!finish(end)) break;
-        } else if (config.allowSameCandleConfirmation && candle.close > pdl) {
+        } else if (sameCandleAllowed(config, contract.underlying) && candle.close > pdl) {
           // The breach happened intrabar, earlier than this candle's completed close above PDL.
           confirm(setup, candle, completed.slice(0, index), 0, end, intervalMs, config);
         } else {

@@ -191,8 +191,24 @@ describe("section 13 acceptance criteria", () => {
 
   it("same-candle sweep: a candle that dips below PDL and closes back above confirms (configurable)", () => {
     expect(current(evalAt(today([[110, 112, 103, 104], [103, 106, 97, 104]]), "09:25")).state).toBe("ENTRY_PENDING");
-    const strict = evaluateContract({ contract, levels: levelsOf(previousSession()), candles: [...previousSession(), ...today([[110, 112, 103, 104], [103, 106, 97, 104]])], now: ist(DAY, "09:25"), config: pdlBfConfig({ ...config, allowSameCandleConfirmation: false }) });
+    const strict = evaluateContract({ contract, levels: levelsOf(previousSession()), candles: [...previousSession(), ...today([[110, 112, 103, 104], [103, 106, 97, 104]])], now: ist(DAY, "09:25"), config: pdlBfConfig({ ...config, sameCandleConfirmation: { NIFTY: false, BANKNIFTY: false, SENSEX: false } }) });
     expect(current(strict).state).toBe("WAITING_FOR_RECOVERY");
+  });
+
+  it("same-candle confirmation is set per index", () => {
+    const candles = [...previousSession(), ...today([[110, 112, 103, 104], [103, 106, 97, 104]])];
+    const run = (underlying: string, sameCandleConfirmation: Record<string, boolean>) => current(evaluateContract({
+      contract: { ...contract, underlying }, levels: levelsOf(previousSession()), candles, now: ist(DAY, "09:25"),
+      config: pdlBfConfig({ ...config, sameCandleConfirmation }),
+    })).state;
+    const niftyOff = { NIFTY: false, BANKNIFTY: true, SENSEX: true };
+    expect(run("NIFTY", niftyOff)).toBe("WAITING_FOR_RECOVERY");
+    expect(run("BANKNIFTY", niftyOff)).toBe("ENTRY_PENDING");
+    expect(run("SENSEX", niftyOff)).toBe("ENTRY_PENDING");
+    // The single switch is on only when every index is on; a config saved before the per-index values seeds them.
+    expect(pdlBfConfig({ sameCandleConfirmation: niftyOff }).allowSameCandleConfirmation).toBe(false);
+    expect(pdlBfConfig({ allowSameCandleConfirmation: false }).sameCandleConfirmation).toEqual({ NIFTY: false, BANKNIFTY: false, SENSEX: false });
+    expect(pdlBfConfig({}).sameCandleConfirmation).toEqual({ NIFTY: true, BANKNIFTY: true, SENSEX: true });
   });
 });
 

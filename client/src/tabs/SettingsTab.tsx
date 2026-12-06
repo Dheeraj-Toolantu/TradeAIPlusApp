@@ -91,7 +91,11 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan
         <Field label="Confirmation timeframe" hint="Trade 1 candle (the strategy is defined on 5m)">
           <select value={draft.timeframeMinutes} onChange={(event) => set("timeframeMinutes", Number(event.target.value))}>{[1, 3, 5, 15].map((value) => <option key={value} value={value}>{value} min</option>)}</select>
         </Field>
-        {boolField("allowSameCandleConfirmation", "Same-candle confirmation", "A candle that dips below and closes back above confirms itself")}
+        {INDICES.map((index) => (
+          <Field key={index} label={`Same-candle confirmation · ${index === "BANKNIFTY" ? "BANK NIFTY" : index}`} hint="A candle that dips below the level and closes back above it confirms itself; off = wait for the next candle's close">
+            <Switch on={draft.sameCandleConfirmation[index]} label={`Same-candle confirmation ${index}`} onChange={(next) => set("sameCandleConfirmation", { ...draft.sameCandleConfirmation, [index]: next })} />
+          </Field>
+        ))}
       </Group>
 
       <Group title="Trades & indices">

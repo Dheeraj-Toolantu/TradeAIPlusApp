@@ -11,7 +11,7 @@ export type PdlBfConfig = {
   underlyings: string[]; optionTypes: Array<"CE" | "PE">; strikesAroundAtm: number; minPremium: number; maxPremium: number;
   minVolume: number; minOpenInterest: number; maxSpreadPct: number; maxEntryGapPct: number; minBreakdownDepthPct: number;
   maxBreakdownDepthPct: number; setupTimeoutCandles: number; entryStartMinutes: number; entryEndMinutes: number;
-  minPreviousSessionCandles: number; allowSameCandleConfirmation: boolean; maxQuoteAgeSeconds: number; ranking: string;
+  minPreviousSessionCandles: number; sameCandleConfirmation: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", boolean>; allowSameCandleConfirmation: boolean; maxQuoteAgeSeconds: number; ranking: string;
   slippagePct: number; trade1Lots: number; trade2Enabled: boolean; trade2Lots: number;
   scaleOut: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", ScaleOut>; indexMode: "FIRST_CONFIRMED" | "ALL"; minDelta: number; maxDelta: number;
 };
