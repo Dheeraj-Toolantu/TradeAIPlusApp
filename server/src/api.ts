@@ -3,7 +3,7 @@ import { istDateOf, selectStrikes, type PdlBfContractInfo } from "./strategy/pdl
 import { journalCsv, type PdlBfJournalEntry } from "./strategy/pdl-bf-journal";
 import { lastPdlBfScanAt, pdlBfConfigNow, pdlBfDashboard, pdlBfJournalRows, runPdlBf, setPdlBfConfig } from "./pdl-bf/runner";
 import { scalperMonitorStatus } from "./pdl-bf/scalper-monitor";
-import { pdlAutoTraderStatus, setPdlAutoTrader } from "./pdl-bf/auto-trader";
+import { pdlAutoTraderStatus, setPdlAutoScan, setPdlAutoTrader } from "./pdl-bf/auto-trader";
 import { getScalper } from "./lib/scalper-instance";
 import { getActiveOrdersFromFirestore } from "./lib/firestore-orders";
 import { readSafeModeState } from "./lib/safe-mode";
@@ -53,7 +53,8 @@ export async function pdlBfDashboardPayload(options: { engineOn: boolean; scan: 
   const auto = await pdlAutoTraderStatus();
   // Keep the scanner fresh while someone is looking, even with auto-execution off (read-only),
   // in the BACKGROUND and only in market hours: the app gets the last results at once.
-  if (options.scan && marketOpenIst() && growwConfigured()) {
+  // (Not needed while auto-scan runs: it scans every index every 5 s by itself.)
+  if (options.scan && !(options.engineOn && auto.autoScan) && marketOpenIst() && growwConfigured()) {
     for (const index of pdlBfConfigNow().underlyings) {
       if (options.engineOn && auto.enabled) continue; // the auto-trader already scans every index every minute
       if (Date.now() - (lastPdlBfScanAt(index) ?? 0) <= SCAN_EVERY_MS || scanning.has(index)) continue;
@@ -81,7 +82,8 @@ export async function pdlBfAction(body: Record<string, unknown>, options: { engi
     if (action === "config") return { config: await setPdlBfConfig((body.config && typeof body.config === "object" ? body.config : {}) as Record<string, unknown>) };
     if (action === "scan") return await runPdlBf(String(body.underlying ?? "NIFTY"), { place: false }) as unknown as Record<string, unknown>;
     if (action === "backtest") return await recentBacktest(String(body.underlying ?? "NIFTY").toUpperCase());
-    if (!options.engineOn && ["auto", "exit", "exitAll"].includes(action)) throw new ApiError(409, "This app runs as a viewer: auto-execution and exits are handled by the trading engine.");
+    if (!options.engineOn && ["auto", "autoScan", "exit", "exitAll"].includes(action)) throw new ApiError(409, "This app runs as a viewer: auto-execution and exits are handled by the trading engine.");
+    if (action === "autoScan") return await setPdlAutoScan(body.enabled === true) as unknown as Record<string, unknown>;
     if (action === "auto") return await setPdlAutoTrader(body.enabled === true) as unknown as Record<string, unknown>;
     if (action === "exit" || action === "exitAll") {
       const scalper = getScalper();

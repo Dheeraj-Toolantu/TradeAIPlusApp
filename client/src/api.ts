@@ -60,14 +60,14 @@ export type Performance = {
 export type Alert = { at: string; level: "INFO" | "WARN" | "HIGH"; type: string; underlying: string; symbol?: string; text: string };
 export type AutoEvent = { at: string; index: string; status: string; text: string };
 export type Credentials = {
-  groww: { configured: boolean; source: "app" | "server" | "device" | null; keyHint: string | null; updatedAt: string | null; canSave: boolean };
+  groww: { configured: boolean; source: "app" | "server" | "device" | null; keyHint: string | null; updatedAt: string | null; canSave: boolean; hasToken?: boolean; tokenExpiresAt?: number | null; hasKey?: boolean };
   accessCode: { set: boolean; source: "app" | "server" | null; updatedAt: string | null };
 };
 
 export type Dashboard = {
   config: PdlBfConfig; scanner: Record<string, ScannerRow[]>; lastScanAt: Record<string, string>; signals: Signal[]; positions: Position[];
   journal: JournalEntry[]; performance: Performance; alerts: Alert[]; strikeSelection: Record<string, string>; entryWindow: string;
-  autoTrader: { enabled: boolean; running: boolean; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; lastByIndex: Record<string, AutoEvent>; events: AutoEvent[] };
+  autoTrader: { enabled: boolean; autoScan?: boolean; autoScanEveryMs?: number; lastAutoScanAt?: string | null; autoScans?: number; running: boolean; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; lastByIndex: Record<string, AutoEvent>; events: AutoEvent[] };
   book: { date: string; realized: number; unrealized: number; total: number; trades: number; open: number; wins: number; losses: number; winRate: number };
   engine: "on" | "off"; groww: boolean; marketOpen: boolean; safety: string | null; serverTime: string;
   credentials: Credentials;
@@ -89,7 +89,7 @@ export type BacktestResult = {
 const SERVER_KEY = "tradeai-server";
 const normalize = (url: string) => url.trim().replace(/\/+$/, "");
 export const serverUrl = {
-  get: () => normalize(localStorage.getItem(SERVER_KEY) ?? import.meta.env.VITE_API_URL ?? ""),
+  get: () => normalize(localStorage.getItem(SERVER_KEY) ?? import.meta.env?.VITE_API_URL ?? ""),
   set: (url: string) => localStorage.setItem(SERVER_KEY, normalize(url)),
   clear: () => localStorage.removeItem(SERVER_KEY),
 };
@@ -129,7 +129,7 @@ async function lockedError(response: Response) {
 }
 
 /** The Android app runs the trading engine itself (client/src/engine): no server, no access code. */
-export const nativeApp = Capacitor.isNativePlatform() || import.meta.env.VITE_LOCAL_ENGINE === "1";
+export const nativeApp = Capacitor.isNativePlatform() || import.meta.env?.VITE_LOCAL_ENGINE === "1";
 const localEngine = () => import("./engine/local");
 
 async function call<T>(input: string, init?: RequestInit): Promise<T> {

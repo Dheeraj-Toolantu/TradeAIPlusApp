@@ -12,12 +12,13 @@ type Props = {
   index: string;
   setIndex: (index: string) => void;
   onAuto: (enabled: boolean) => void;
+  onAutoScan: (enabled: boolean) => void;
   onExit: (position: Position | "ALL") => void;
   onScan: (index: string) => Promise<void>;
   busy: string | null;
 };
 
-export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy }: Props) {
+export function ScannerTab({ data, index, setIndex, onAuto, onAutoScan, onExit, onScan, busy }: Props) {
   const [filter, setFilter] = useState<Filter>("ALL");
   const [open, setOpen] = useState<string | null>(null);
   const { book, autoTrader } = data;
@@ -55,14 +56,21 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
         </div>
       </section>
 
-      {/* Auto-execute */}
+      {/* Auto-scan + auto-enter */}
       <section className="card">
         <div className="toggle-row">
           <div className="text">
-            <div className="title">Auto-execute {autoTrader.enabled && <span className="chip up">ON</span>}</div>
-            <div className="desc">{autoTrader.enabled ? `Confirmed setups are placed on the paper Smart Scalper every minute (${data.config.underlyings.join(", ")}).` : "Off: setups are scanned and shown, not placed."}</div>
+            <div className="title">Auto-scan {autoTrader.autoScan && <span className="chip info">EVERY {(autoTrader.autoScanEveryMs ?? 5000) / 1000}S</span>}</div>
+            <div className="desc">{autoTrader.autoScan ? `Every index is scanned by itself in market hours${autoTrader.lastAutoScanAt ? ` · last ${ago(autoTrader.lastAutoScanAt)}` : ""}.` : "Off: the scanner refreshes while you look."}</div>
           </div>
-          <Switch on={autoTrader.enabled} disabled={(!engine && !nativeApp) || busy === "auto"} label="Auto-execute" onChange={onAuto} />
+          <Switch on={Boolean(autoTrader.autoScan)} disabled={(!engine && !nativeApp) || busy === "autoScan"} label="Auto-scan" onChange={onAutoScan} />
+        </div>
+        <div className="toggle-row" style={{ marginTop: 12 }}>
+          <div className="text">
+            <div className="title">Auto-enter {autoTrader.enabled && <span className="chip up">ON</span>}</div>
+            <div className="desc">{autoTrader.enabled ? `Confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")}).` : "Off: setups are shown and notified, not placed."}</div>
+          </div>
+          <Switch on={autoTrader.enabled} disabled={(!engine && !nativeApp) || busy === "auto"} label="Auto-enter" onChange={onAuto} />
         </div>
         {lastEvent && <div className="event-line"><span className="t num">{istTime(lastEvent.at)}</span><span>{lastEvent.index !== "ALL" && <b>{lastEvent.index} · </b>}{lastEvent.text}</span></div>}
       </section>

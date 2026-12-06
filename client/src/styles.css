@@ -330,3 +330,12 @@ button { cursor: pointer; }
 .cred input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 139, 255, 0.2); }
 .cred-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .warn-text { color: var(--warn, #f5b942); font-size: 12px; }
+
+/* QR scanner sheet (browser) */
+.qr-frame { position: relative; border-radius: 16px; overflow: hidden; background: #000; aspect-ratio: 1; margin: 6px 0 10px; }
+.qr-frame video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.qr-target { position: absolute; inset: 18%; border: 3px solid rgba(79, 139, 255, 0.9); border-radius: 18px; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.35); }
+.cred-row { display: flex; gap: 8px; }
+.cred-row input { flex: 1; min-width: 0; }
+.cred-row .btn { flex: none; height: 42px; }
+.cred .or { text-align: center; font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }

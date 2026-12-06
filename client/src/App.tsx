@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { accessCode, api, LockedError, NoServerError, probeServer, serverUrl, signedInr, type Dashboard, type PdlBfConfig, type Position } from "./api";
 import { Icon, Sheet, Toast } from "./components/ui";
+import { notifyFromDashboard, notifySetting, requestNotificationPermission } from "./notify";
 import { ScannerTab } from "./tabs/ScannerTab";
 import { SignalsTab } from "./tabs/SignalsTab";
 import { JournalTab } from "./tabs/JournalTab";
@@ -36,7 +37,7 @@ export default function App() {
     if (inflight.current) return;
     inflight.current = true;
     setLoading(true);
-    try { setData(await api.dashboard()); setError(null); setLocked(false); setConnect(false); }
+    try { const next = await api.dashboard(); setData(next); notifyFromDashboard(next); setError(null); setLocked(false); setConnect(false); }
     catch (reason) {
       if (reason instanceof LockedError) { setLocked({ setup: reason.setup, message: reason.message }); return; }
       // No server at all (first open of the hosted app): ask for its address. Once connected, a
@@ -70,7 +71,8 @@ export default function App() {
     finally { setBusy(null); }
   };
 
-  const onAuto = (enabled: boolean) => void run("auto", async () => { await api.action("auto", { enabled }); return enabled ? "Trading enabled" : "Trading disabled"; });
+  const onAuto = (enabled: boolean) => void run("auto", async () => { await api.action("auto", { enabled }); if (enabled && notifySetting.get()) void requestNotificationPermission(); return enabled ? "Auto-enter on: confirmed setups will be placed" : "Auto-enter off"; });
+  const onAutoScan = (enabled: boolean) => void run("autoScan", async () => { await api.action("autoScan", { enabled }); return enabled ? "Auto-scan on (every 5 s in market hours)" : "Auto-scan off"; });
   const onScan = async (underlying: string) => { await run(`scan:${underlying}`, async () => (await api.action("scan", { underlying })).summary || "Scan complete"); };
   const onCredentials = (payload: Record<string, unknown>) => run("credentials", async () => (await api.action("credentials", payload)).summary);
   const onAccessCode = (code: string) => run("accessCode", async () => { const result = await api.action("accessCode", { code }); accessCode.set(code); return result.summary; });
@@ -108,10 +110,10 @@ export default function App() {
           error ? null : <><div className="skeleton" style={{ height: 170 }} /><div className="skeleton" /><div className="skeleton" /></>
         ) : (
           <>
-            {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
+            {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onAutoScan={onAutoScan} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
-            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onLock={lock} onChangeServer={changeServer} onTakeOver={onTakeOver} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
+            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onAutoScan={onAutoScan} onLock={lock} onChangeServer={changeServer} onTakeOver={onTakeOver} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
           </>
         )}
       </main>

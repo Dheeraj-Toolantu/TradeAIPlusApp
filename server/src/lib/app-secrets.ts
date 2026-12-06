@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "./firebase";
+import { tokenExpiry, validateGrowwInput } from "./groww-credentials";
+export { tokenExpiry, validateGrowwInput };
 
 /**
  * Credentials entered in the app's Settings (Groww API key / secret and the app access code), kept in
@@ -21,11 +23,11 @@ const HOSTED = Boolean(process.env.K_SERVICE);
 type Sealed = { iv: string; tag: string; data: string };
 type StoredSecrets = {
   accessCode?: { salt: string; hash: string; updatedAt: string };
-  groww?: Sealed & { keyHint: string; updatedAt: string };
+  groww?: Sealed & { keyHint: string; tokenExpiresAt?: number | null; updatedAt: string };
 };
 
 const sha = (value: string | Buffer) => createHash("sha256").update(value).digest();
-const ENV_GROWW = { key: process.env.GROWW_API_KEY, secret: process.env.GROWW_API_SECRET };
+const ENV_GROWW = { key: process.env.GROWW_API_KEY, secret: process.env.GROWW_API_SECRET, token: process.env.GROWW_ACCESS_TOKEN };
 const ENV_ACCESS_CODE = process.env.APP_ACCESS_CODE ?? "";
 
 let stored: StoredSecrets = {};
@@ -65,23 +67,27 @@ function unseal(sealed: Sealed, key: Buffer): string {
   return Buffer.concat([decipher.update(Buffer.from(sealed.data, "base64")), decipher.final()]).toString("utf8");
 }
 
+function setOrDelete(name: string, value: string | undefined) { if (value) process.env[name] = value; else delete process.env[name]; }
+
 /** Groww credentials go into process.env: the Groww transport reads them on every request. */
 function applyGroww() {
   const key = settingsKey();
   if (stored.groww && key) {
     try {
-      const { apiKey, apiSecret } = JSON.parse(unseal(stored.groww, key)) as { apiKey: string; apiSecret: string };
-      process.env.GROWW_API_KEY = apiKey;
-      process.env.GROWW_API_SECRET = apiSecret;
+      const { apiKey, apiSecret, accessToken } = JSON.parse(unseal(stored.groww, key)) as { apiKey?: string; apiSecret?: string; accessToken?: string };
+      setOrDelete("GROWW_API_KEY", apiKey);
+      setOrDelete("GROWW_API_SECRET", apiSecret);
+      setOrDelete("GROWW_ACCESS_TOKEN", accessToken);
       growwSource = "app";
       return;
     } catch {
       console.error("Saved Groww credentials could not be decrypted (SETTINGS_KEY changed?). Re-enter them in Settings.");
     }
   }
-  if (ENV_GROWW.key) process.env.GROWW_API_KEY = ENV_GROWW.key; else delete process.env.GROWW_API_KEY;
-  if (ENV_GROWW.secret) process.env.GROWW_API_SECRET = ENV_GROWW.secret; else delete process.env.GROWW_API_SECRET;
-  growwSource = (ENV_GROWW.key && ENV_GROWW.secret) || process.env.GROWW_ACCESS_TOKEN ? "server" : null;
+  setOrDelete("GROWW_API_KEY", ENV_GROWW.key);
+  setOrDelete("GROWW_API_SECRET", ENV_GROWW.secret);
+  setOrDelete("GROWW_ACCESS_TOKEN", ENV_GROWW.token);
+  growwSource = (ENV_GROWW.key && ENV_GROWW.secret) || ENV_GROWW.token ? "server" : null;
 }
 
 export function loadAppSecrets(): Promise<void> {
@@ -132,19 +138,21 @@ export async function setAccessCode(code: string): Promise<void> {
 }
 
 // ---- Groww ----
-export async function setGrowwCredentials(input: { apiKey?: unknown; apiSecret?: unknown; clear?: unknown }): Promise<void> {
+export async function setGrowwCredentials(input: { apiKey?: unknown; apiSecret?: unknown; accessToken?: unknown; clear?: unknown }): Promise<void> {
   await loadAppSecrets();
   if (input.clear === true) {
     const { groww: _removed, ...rest } = stored;
     stored = rest;
   } else {
-    const apiKey = String(input.apiKey ?? "").trim();
-    const apiSecret = String(input.apiSecret ?? "").trim();
-    if (apiKey.length < 8 || apiSecret.length < 8) throw new Error("Enter both the Groww API key and the API secret.");
-    if (apiKey.length > 4096 || apiSecret.length > 4096 || /\s/.test(apiKey + apiSecret)) throw new Error("That does not look like a Groww API key / secret.");
+    const { apiKey, apiSecret, accessToken, expiresAt } = validateGrowwInput(input);
     const key = settingsKey();
     if (!key) throw new Error("The server has no SETTINGS_KEY to encrypt credentials with (re-run deploy.sh).");
-    stored = { ...stored, groww: { ...seal(JSON.stringify({ apiKey, apiSecret }), key), keyHint: apiKey.slice(-4), updatedAt: new Date().toISOString() } };
+    // A new token alone keeps a saved key / secret (they renew the token when it expires), and vice versa.
+    let previous: { apiKey?: string; apiSecret?: string; accessToken?: string } = {};
+    try { if (stored.groww) previous = JSON.parse(unseal(stored.groww, key)); } catch { previous = {}; }
+    const keepPair = !apiKey && previous.apiKey && previous.apiSecret;
+    const values = { apiKey: apiKey || (keepPair ? previous.apiKey : undefined), apiSecret: apiSecret || (keepPair ? previous.apiSecret : undefined), accessToken: accessToken || (apiKey ? undefined : previous.accessToken) };
+    stored = { ...stored, groww: { ...seal(JSON.stringify(values), key), keyHint: (values.apiKey || values.accessToken || "").slice(-4), tokenExpiresAt: values.accessToken ? tokenExpiry(values.accessToken) : expiresAt, updatedAt: new Date().toISOString() } };
   }
   await storage.save(stored);
   applyGroww();
@@ -161,6 +169,9 @@ export async function credentialsStatus() {
       configured: growwSource !== null,
       source: growwSource,
       keyHint: growwSource === "app" ? stored.groww?.keyHint ?? null : null,
+      hasToken: Boolean(process.env.GROWW_ACCESS_TOKEN),
+      tokenExpiresAt: process.env.GROWW_ACCESS_TOKEN ? tokenExpiry(process.env.GROWW_ACCESS_TOKEN) : null,
+      hasKey: Boolean(process.env.GROWW_API_KEY && process.env.GROWW_API_SECRET),
       updatedAt: growwSource === "app" ? stored.groww?.updatedAt ?? null : null,
       canSave: settingsKey() !== null,
     },

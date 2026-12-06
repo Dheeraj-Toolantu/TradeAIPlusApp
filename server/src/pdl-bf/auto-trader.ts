@@ -3,6 +3,7 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { entryOpen, entryWindowLabel } from "../lib/underlyings";
 import { pdlBfConfigNow, runPdlBf, type RunResult } from "./runner";
+import { growwConfigured, marketOpenIst } from "../groww/groww-transport";
 
 /**
  * Auto-execution of PDL-BF onto the paper Smart Scalper (TradePlusAI apps/web/lib/vwap-auto-trader.ts,
@@ -20,16 +21,22 @@ export type AutoEvent = { at: string; index: string; status: "PLACED" | "WAITING
 export type AutoDeps = {
   run(index: string): Promise<RunResult>;
   now(): number;
-  load(): Promise<{ enabled?: boolean; updatedAt?: string | null } | null>;
-  save(config: { enabled: boolean; updatedAt: string }): Promise<void>;
+  load(): Promise<{ enabled?: boolean; autoScan?: boolean; updatedAt?: string | null } | null>;
+  save(config: { enabled: boolean; autoScan: boolean; updatedAt: string }): Promise<void>;
+  /** Auto-scan: a read-only scan of one index (never places). Defaults to runPdlBf(index, { place: false }). */
+  scan?(index: string): Promise<unknown>;
+  /** Auto-scan runs only while this is true (market open and Groww configured). */
+  scanAllowed?(now: number): boolean;
 };
-type State = { enabled: boolean; updatedAt: string | null; loaded: boolean; timer: ReturnType<typeof setTimeout> | null; busy: boolean; deps: AutoDeps | null; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; events: AutoEvent[]; lastByIndex: Record<string, AutoEvent> };
+type State = { autoScan: boolean; scanTimer: ReturnType<typeof setInterval> | null; scanning: Set<string>; lastAutoScanAt: string | null; autoScans: number; enabled: boolean; updatedAt: string | null; loaded: boolean; timer: ReturnType<typeof setTimeout> | null; busy: boolean; deps: AutoDeps | null; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; events: AutoEvent[]; lastByIndex: Record<string, AutoEvent> };
 
 const CONFIG_DOC = ["settings", "pdlBfMobileAutoTrader"] as const;
+/** Auto-scan cadence: the scanner refreshes every index this often in market hours. */
+export const AUTO_SCAN_MS = 5_000;
 /** Seconds after each minute's close: the 1-minute candle has to be complete in the feed. */
 const AFTER_CLOSE_MS = 6_000;
 const holder = globalThis as typeof globalThis & { __tradeaiPdlAutoTrader?: State };
-const fresh = (): State => ({ enabled: false, updatedAt: null, loaded: false, timer: null, busy: false, deps: null, lastRunAt: null, nextRunAt: null, lastPlacedAt: null, events: [], lastByIndex: {} });
+const fresh = (): State => ({ autoScan: false, scanTimer: null, scanning: new Set(), lastAutoScanAt: null, autoScans: 0, enabled: false, updatedAt: null, loaded: false, timer: null, busy: false, deps: null, lastRunAt: null, nextRunAt: null, lastPlacedAt: null, events: [], lastByIndex: {} });
 const state = (holder.__tradeaiPdlAutoTrader ??= fresh());
 
 function defaultDeps(): AutoDeps {
@@ -38,6 +45,8 @@ function defaultDeps(): AutoDeps {
     now: () => Date.now(),
     load: async () => { const snapshot = await getDoc(doc(db, ...CONFIG_DOC)); return snapshot.exists() ? snapshot.data() as { enabled?: boolean } : null; },
     save: async (config) => { await setDoc(doc(db, ...CONFIG_DOC), config); },
+    scan: (index) => runPdlBf(index, { place: false }),
+    scanAllowed: () => marketOpenIst() && growwConfigured(),
   };
 }
 const deps = () => (state.deps ??= defaultDeps());
@@ -52,7 +61,7 @@ function record(event: Omit<AutoEvent, "at">) {
 async function ensureLoaded() {
   if (state.loaded) return;
   state.loaded = true;
-  try { const saved = await deps().load(); state.enabled = Boolean(saved?.enabled); state.updatedAt = saved?.updatedAt ?? null; } catch { state.enabled = false; }
+  try { const saved = await deps().load(); state.enabled = Boolean(saved?.enabled); state.autoScan = Boolean(saved?.autoScan); state.updatedAt = saved?.updatedAt ?? null; } catch { state.enabled = false; }
 }
 
 /** One pass: every index of the strategy's list inside its entry window. Public for tests. */
@@ -83,6 +92,44 @@ export async function pdlAutoTraderTick() {
   }
 }
 
+/**
+ * One auto-scan pass (every AUTO_SCAN_MS): a read-only scan of every index that is not already being
+ * scanned. It steps aside while the entry pass runs, and for the first 20 s of each minute while
+ * auto-enter is on, so the minute's placement pass gets Groww's request budget first.
+ */
+export async function pdlAutoScanTick() {
+  await ensureLoaded();
+  const now = deps().now();
+  if (!state.autoScan || !engineAllowed() || state.busy) return { skipped: true as const };
+  if (!(deps().scanAllowed?.(now) ?? true)) return { skipped: true as const };
+  if (state.enabled && now % 60_000 < 20_000) return { skipped: true as const };
+  const scan = deps().scan ?? ((index: string) => runPdlBf(index, { place: false }));
+  const started: string[] = [];
+  for (const index of pdlBfConfigNow().underlyings) {
+    if (state.scanning.has(index)) continue;
+    state.scanning.add(index);
+    started.push(index);
+    void scan(index).catch(() => null).finally(() => state.scanning.delete(index));
+  }
+  if (started.length) { state.autoScans += 1; state.lastAutoScanAt = new Date(now).toISOString(); }
+  return { skipped: false as const, started };
+}
+
+function startAutoScan() {
+  if (state.scanTimer) return;
+  state.scanTimer = setInterval(() => { void pdlAutoScanTick(); }, AUTO_SCAN_MS);
+  state.scanTimer.unref?.();
+}
+
+export async function setPdlAutoScan(on: boolean) {
+  await ensureLoaded();
+  state.autoScan = on;
+  state.updatedAt = new Date(deps().now()).toISOString();
+  record({ index: "ALL", status: on ? "WAITING" : "BLOCKED", text: on ? `Auto-scan on: every index is scanned every ${AUTO_SCAN_MS / 1000} s in market hours` : "Auto-scan off: the scanner refreshes while the app is open, and every minute when auto-enter is on" });
+  await deps().save({ enabled: state.enabled, autoScan: on, updatedAt: state.updatedAt }).catch(() => undefined);
+  return pdlAutoTraderStatus();
+}
+
 function schedule() {
   if (state.timer) clearTimeout(state.timer);
   const now = deps().now();
@@ -99,6 +146,7 @@ export function ensurePdlAutoTrader(injected?: AutoDeps) {
   if (state.timer || (process.env.VITEST && !injected) || process.env.ENGINE === "off") return;
   void ensureLoaded();
   schedule();
+  startAutoScan();
 }
 
 export async function setPdlAutoTrader(enabled: boolean) {
@@ -106,17 +154,18 @@ export async function setPdlAutoTrader(enabled: boolean) {
   state.enabled = enabled;
   state.updatedAt = new Date(deps().now()).toISOString();
   record({ index: "ALL", status: enabled ? "WAITING" : "BLOCKED", text: enabled ? `Auto-execution on: confirmed PDL-BF setups on ${pdlBfConfigNow().underlyings.join(", ")} are placed on the paper Smart Scalper` : "Auto-execution off: setups are scanned and shown, not placed" });
-  await deps().save({ enabled, updatedAt: state.updatedAt }).catch(() => undefined);
+  await deps().save({ enabled, autoScan: state.autoScan, updatedAt: state.updatedAt }).catch(() => undefined);
   return pdlAutoTraderStatus();
 }
 
 export async function pdlAutoTraderStatus() {
   await ensureLoaded();
-  return { enabled: state.enabled, updatedAt: state.updatedAt, running: Boolean(state.timer), lastRunAt: state.lastRunAt, nextRunAt: state.nextRunAt, lastPlacedAt: state.lastPlacedAt, lastByIndex: state.lastByIndex, events: state.events.slice(0, 15) };
+  return { enabled: state.enabled, autoScan: state.autoScan, autoScanEveryMs: AUTO_SCAN_MS, lastAutoScanAt: state.lastAutoScanAt, autoScans: state.autoScans, updatedAt: state.updatedAt, running: Boolean(state.timer), lastRunAt: state.lastRunAt, nextRunAt: state.nextRunAt, lastPlacedAt: state.lastPlacedAt, lastByIndex: state.lastByIndex, events: state.events.slice(0, 15) };
 }
 
 /** Tests only. */
 export function resetPdlAutoTrader() {
   if (state.timer) clearTimeout(state.timer);
+  if (state.scanTimer) clearInterval(state.scanTimer);
   Object.assign(state, fresh());
 }

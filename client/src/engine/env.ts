@@ -10,9 +10,9 @@ export const env: Env = g.process!.env;
 Object.assign(env, { ENGINE: "on", GROWW_TOKEN_CACHE_FILE: "off", NODE_ENV: "production" });
 
 const GROWW_KEY = "tradeai-groww";
-export type DeviceGroww = { apiKey: string; apiSecret: string; updatedAt: string };
+export type DeviceGroww = { apiKey?: string; apiSecret?: string; accessToken?: string; updatedAt: string };
 export function deviceGroww(): DeviceGroww | null {
-  try { const value = JSON.parse(localStorage.getItem(GROWW_KEY) ?? "null") as DeviceGroww | null; return value?.apiKey && value.apiSecret ? value : null; } catch { return null; }
+  try { const value = JSON.parse(localStorage.getItem(GROWW_KEY) ?? "null") as DeviceGroww | null; return value && ((value.apiKey && value.apiSecret) || value.accessToken) ? value : null; } catch { return null; }
 }
 export function saveDeviceGroww(value: DeviceGroww | null) {
   if (value) localStorage.setItem(GROWW_KEY, JSON.stringify(value)); else localStorage.removeItem(GROWW_KEY);
@@ -20,8 +20,10 @@ export function saveDeviceGroww(value: DeviceGroww | null) {
 }
 function applyGroww() {
   const saved = deviceGroww();
-  if (saved) { env.GROWW_API_KEY = saved.apiKey; env.GROWW_API_SECRET = saved.apiSecret; }
-  else { delete env.GROWW_API_KEY; delete env.GROWW_API_SECRET; }
+  const set = (name: string, value: string | undefined) => { if (value) env[name] = value; else delete env[name]; };
+  set("GROWW_API_KEY", saved?.apiKey);
+  set("GROWW_API_SECRET", saved?.apiSecret);
+  set("GROWW_ACCESS_TOKEN", saved?.accessToken);
   // Drop a token made with the previous key.
   const transport = (globalThis as typeof globalThis & { __tradepulseGrowwTransport?: { token?: unknown; tokenCooldownUntil?: number } }).__tradepulseGrowwTransport;
   if (transport) { transport.token = undefined; transport.tokenCooldownUntil = 0; }

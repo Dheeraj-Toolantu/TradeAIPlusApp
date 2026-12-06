@@ -103,8 +103,13 @@ firebase login
 - **Install:** each push builds an APK on GitHub Actions (workflow "Android APK"). Download it from the
   `android-latest` release, or from the run's artifacts. Then open it on the phone and allow installs
   from that source. Every build is signed with the same key, so new versions install over the old one.
-- **First run:** go to Settings → Connections and enter your Groww API key and secret. They are stored
-  only on that phone. Then turn on **Enable trading**.
+- **First run:** go to Settings → Connections and enter your Groww API key and secret, or an
+  **access token**. For the token, tap **Scan** to read its QR code with the camera, or **Paste**.
+  These are stored only on that phone.
+- **Auto-scan** scans every index every 5 seconds in market hours. It reuses cached Groww data and
+  stays within Groww's rate limit, and it steps aside while the minute's entry pass runs.
+- **Auto-enter** (formerly "Enable trading") places confirmed setups.
+- **Notifications:** you get one when a setup is ready and one when a trade is placed.
 - **Trading only runs while the app is open.** While trading is on, the screen stays on, because
   Android pauses apps in the background and exits would stop being managed.
 - **One phone trades at a time.** That phone holds the lease in `settings/pdlBfEngineLease`. Other

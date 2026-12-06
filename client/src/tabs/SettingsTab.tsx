@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ago, istDateTime, nativeApp, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
 import { Switch } from "../components/ui";
+import { QrScanSheet } from "../components/QrScanSheet";
+import { notificationsSupported, notifySetting, requestNotificationPermission } from "../notify";
+import { browserQrSupported, extractToken, pasteText, qrScanSupported, scanQrNative } from "../scan";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
@@ -10,13 +13,19 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, onChangeServer, onTakeOver, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void; onChangeServer: () => void; onTakeOver: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan, onLock, onChangeServer, onTakeOver, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onAutoScan: (enabled: boolean) => void; onLock: () => void; onChangeServer: () => void; onTakeOver: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
   // Follow server changes while nothing is being edited.
   useEffect(() => { if (!dirty) setDraft(JSON.parse(serverConfig) as PdlBfConfig); }, [serverConfig]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const viewer = data.engine !== "on" && !nativeApp;
+  const [notifyOn, setNotifyOn] = useState(notifySetting.get());
+  const toggleNotify = async (next: boolean) => {
+    if (next && !(await requestNotificationPermission())) { setNotifyOn(false); notifySetting.set(false); window.alert("Notifications are blocked for this app. Allow them in the phone's settings."); return; }
+    notifySetting.set(next); setNotifyOn(next);
+  };
   const set = <K extends keyof PdlBfConfig>(key: K, value: PdlBfConfig[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const numberField = (key: NumKey, label: string, hint?: string, step = 1) => (
     <Field label={label} hint={hint}>
@@ -37,11 +46,22 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, on
 
       <Group title="Trading">
         <Field
-          label="Enable trading"
-          hint={data.engine !== "on" && !nativeApp ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+          label={`Auto-scan (every ${(data.autoTrader.autoScanEveryMs ?? 5000) / 1000} s)`}
+          hint={viewer ? "Viewer mode: scanning is done by the trading engine" : data.autoTrader.autoScan ? `On: every index is scanned by itself in market hours${data.autoTrader.lastAutoScanAt ? ` · last ${ago(data.autoTrader.lastAutoScanAt)}` : ""}` : "Off: the scanner refreshes while you look, and every minute when auto-enter is on"}
         >
-          <Switch on={data.autoTrader.enabled} disabled={(data.engine !== "on" && !nativeApp) || autoBusy} label="Enable trading" onChange={onAuto} />
+          <Switch on={Boolean(data.autoTrader.autoScan)} disabled={viewer || busy === "autoScan"} label="Auto-scan" onChange={onAutoScan} />
         </Field>
+        <Field
+          label="Auto-enter (place trades)"
+          hint={viewer ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+        >
+          <Switch on={data.autoTrader.enabled} disabled={viewer || autoBusy} label="Auto-enter" onChange={onAuto} />
+        </Field>
+        {notificationsSupported() && (
+          <Field label="Notifications" hint="When a setup is ready and when a trade is placed (this device)">
+            <Switch on={notifyOn} label="Notifications" onChange={(next) => void toggleNotify(next)} />
+          </Field>
+        )}
       </Group>
 
       <Connections data={data} onLock={onLock} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />
@@ -164,7 +184,31 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
   const growwHint = groww.source === "app" ? `Saved in the app (key …${groww.keyHint ?? ""})${groww.updatedAt ? ` · ${istDateTime(groww.updatedAt)}` : ""}`
     : groww.source === "device" ? `Saved on this phone only (key …${groww.keyHint ?? ""})`
     : groww.source === "server" ? "Set on the server; saving here replaces it" : nativeApp ? "Needed for the option chain, candles and quotes; kept on this phone" : "Needed for the option chain, candles and quotes";
-  const saveGroww = async () => { if (await onCredentials({ apiKey: apiKey.trim(), apiSecret: apiSecret.trim() })) { setApiKey(""); setApiSecret(""); } };
+  const [token, setToken] = useState("");
+  const [tokenNote, setTokenNote] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
+  const fillToken = (text: string | null) => {
+    if (!text) return;
+    const value = extractToken(text);
+    setToken(value);
+    setTokenNote(value ? `Token read (…${value.slice(-4)}). Tap Save to use it.` : "No token found in that code.");
+  };
+  const scan = async () => {
+    setTokenNote("");
+    if (browserQrSupported()) return setQrOpen(true);
+    try { fillToken(await scanQrNative()); } catch (error) { setTokenNote(error instanceof Error ? error.message : "Scan failed"); }
+  };
+  const paste = async () => {
+    try { fillToken(await pasteText()); } catch { setTokenNote("Could not read the clipboard. Long-press the field and paste instead."); }
+  };
+  const saveGroww = async () => {
+    const payload: Record<string, unknown> = {};
+    if (apiKey.trim() || apiSecret.trim()) Object.assign(payload, { apiKey: apiKey.trim(), apiSecret: apiSecret.trim() });
+    if (token.trim()) payload.accessToken = token.trim();
+    if (await onCredentials(payload)) { setApiKey(""); setApiSecret(""); setToken(""); setTokenNote(""); }
+  };
+  const canSaveGroww = Boolean(((apiKey.trim() && apiSecret.trim()) || (!apiKey.trim() && !apiSecret.trim() && token.trim())) || (apiKey.trim() && apiSecret.trim() && token.trim()));
+  const tokenState = groww.tokenExpiresAt ? (groww.tokenExpiresAt > Date.now() ? `access token valid until ${istDateTime(new Date(groww.tokenExpiresAt).toISOString())} IST` : "access token EXPIRED") : groww.hasToken ? "access token saved" : null;
   const saveCode = async () => {
     if (code.trim().length < 6) return setCodeProblem("Use at least 6 characters.");
     if (code.trim() !== repeat.trim()) return setCodeProblem("The two codes do not match.");
@@ -176,10 +220,17 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
       <div className="cred">
         <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-key" aria-label="Groww API key" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
         <input type="password" autoComplete="off" spellCheck={false} placeholder="groww-api-secret" aria-label="Groww API secret" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
+        <div className="or">or access token</div>
+        <div className="cred-row">
+          <input type="password" autoComplete="off" spellCheck={false} placeholder="Groww access token" aria-label="Groww access token" value={token} onChange={(event) => { setToken(event.target.value); setTokenNote(""); }} />
+          {qrScanSupported() && <button className="btn sm" type="button" onClick={() => void scan()}>Scan</button>}
+          <button className="btn sm" type="button" onClick={() => void paste()}>Paste</button>
+        </div>
+        {(tokenNote || tokenState) && <small className={tokenNote || /EXPIRED/.test(tokenState ?? "") ? "warn-text" : "muted small"}>{tokenNote || `Saved: ${tokenState}${groww.hasKey ? " · the API key renews it" : " · it expires daily; add the key + secret to renew it automatically"}`}</small>}
         {!groww.canSave && <small className="warn-text">The server has no encryption key (SETTINGS_KEY), so credentials cannot be saved here. Re-run deploy.sh.</small>}
         <div className="cred-actions">
           {(groww.source === "app" || groww.source === "device") && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}
-          <button className="btn sm primary" disabled={!apiKey.trim() || !apiSecret.trim() || !groww.canSave || busy === "credentials"} onClick={() => void saveGroww()}>{busy === "credentials" ? "Saving…" : "Save Groww keys"}</button>
+          <button className="btn sm primary" disabled={!canSaveGroww || !groww.canSave || busy === "credentials"} onClick={() => void saveGroww()}>{busy === "credentials" ? "Saving…" : "Save Groww"}</button>
         </div>
       </div>
       {!nativeApp && <>
@@ -198,6 +249,7 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
       )}
       {accessCode.set && <Field label="This device" hint="Forget the access code here; the app asks for it again"><button className="btn sm" onClick={onLock}>Lock</button></Field>}
       </>}
+      {qrOpen && <QrScanSheet onResult={(text) => { setQrOpen(false); fillToken(text); }} onClose={() => setQrOpen(false)} />}
     </Group>
   );
 }

@@ -4,7 +4,8 @@ import { setGrowwFetch } from "../../../server/src/groww/http";
 import { setEngineGate } from "../../../server/src/lib/engine-gate";
 import { configurePdlBfRunner } from "../../../server/src/pdl-bf/runner";
 import { ensureScalperMonitor } from "../../../server/src/pdl-bf/scalper-monitor";
-import { ensurePdlAutoTrader, setPdlAutoTrader } from "../../../server/src/pdl-bf/auto-trader";
+import { ensurePdlAutoTrader, setPdlAutoScan, setPdlAutoTrader } from "../../../server/src/pdl-bf/auto-trader";
+import { tokenExpiry, validateGrowwInput } from "../../../server/src/lib/groww-credentials";
 import { ApiError, pdlBfAction, pdlBfDashboardPayload, pdlBfJournalCsv } from "../../../server/src/api";
 import { deviceGroww, saveDeviceGroww } from "./env";
 import { nativeFetch } from "./native-http";
@@ -31,7 +32,11 @@ function start() {
 function credentials() {
   const saved = deviceGroww();
   return {
-    groww: { configured: Boolean(saved), source: saved ? "device" as const : null, keyHint: saved ? saved.apiKey.slice(-4) : null, updatedAt: saved?.updatedAt ?? null, canSave: true },
+    groww: {
+      configured: Boolean(saved), source: saved ? "device" as const : null, keyHint: saved ? (saved.apiKey || saved.accessToken || "").slice(-4) : null,
+      updatedAt: saved?.updatedAt ?? null, canSave: true,
+      hasToken: Boolean(saved?.accessToken), tokenExpiresAt: saved?.accessToken ? tokenExpiry(saved.accessToken) : null, hasKey: Boolean(saved?.apiKey && saved.apiSecret),
+    },
     accessCode: { set: false, source: null, updatedAt: null },
   };
 }
@@ -49,10 +54,15 @@ export async function localAction(body: Record<string, unknown>): Promise<Record
     if (body.action === "credentials") {
       if (body.clear === true) saveDeviceGroww(null);
       else {
-        const apiKey = String(body.apiKey ?? "").trim();
-        const apiSecret = String(body.apiSecret ?? "").trim();
-        if (apiKey.length < 8 || apiSecret.length < 8 || /\s/.test(apiKey + apiSecret)) throw new ApiError(400, "Enter both the Groww API key and the API secret.");
-        saveDeviceGroww({ apiKey, apiSecret, updatedAt: new Date().toISOString() });
+        let checked: ReturnType<typeof validateGrowwInput>;
+        try { checked = validateGrowwInput(body); } catch (error) { throw new ApiError(400, error instanceof Error ? error.message : "Invalid Groww credentials"); }
+        // A new token alone keeps the saved key / secret (they renew the token when it expires).
+        const previous = deviceGroww();
+        const keepPair = !checked.apiKey && previous?.apiKey && previous.apiSecret;
+        saveDeviceGroww({
+          apiKey: checked.apiKey || (keepPair ? previous.apiKey : undefined), apiSecret: checked.apiSecret || (keepPair ? previous.apiSecret : undefined),
+          accessToken: checked.accessToken || (checked.apiKey ? undefined : previous?.accessToken), updatedAt: new Date().toISOString(),
+        });
       }
       return { credentials: credentials(), summary: body.clear === true ? "Groww credentials removed from this phone" : "Groww credentials saved on this phone" };
     }
@@ -62,6 +72,7 @@ export async function localAction(body: Record<string, unknown>): Promise<Record
     }
     // The trading switch is shared (Firestore): any phone may flip it; the engine phone acts on it.
     if (body.action === "auto") return await setPdlAutoTrader(body.enabled === true) as unknown as Record<string, unknown>;
+    if (body.action === "autoScan") return await setPdlAutoScan(body.enabled === true) as unknown as Record<string, unknown>;
     return await pdlBfAction(body, { engineOn: leaseHeld() });
   } catch (error) {
     throw error instanceof Error ? error : new Error("Request failed");
