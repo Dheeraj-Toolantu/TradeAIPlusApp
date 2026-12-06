@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { istDateTime, istTime, num, type Dashboard, type Signal } from "../api";
-import { Empty, KV, LevelChip, Segmented, StateChip, TypeChip } from "../components/ui";
+import { Empty, KV, LevelChip, Segmented, StateChip, TypeChip, OiChip } from "../components/ui";
 
 /** Confirmed breakdown failures (with their entry validation) and the strategy's alert feed. */
 export function SignalsTab({ data }: { data: Dashboard }) {
@@ -51,7 +51,7 @@ function SignalCard({ signal }: { signal: Signal }) {
       <div className="row-between">
         <div>
           <div className="pos-symbol">{signal.underlying} {signal.strike} <TypeChip type={signal.optionType} /></div>
-          <div className="pos-tags"><LevelChip kind={signal.levelKind} rr={signal.riskReward} /><StateChip state={signal.state} />{signal.setupId.includes("1M:") && <span className="chip violet">1m</span>}</div>
+          <div className="pos-tags"><LevelChip kind={signal.levelKind} rr={signal.riskReward} /><StateChip state={signal.state} />{signal.setupId.includes("1M:") && <span className="chip violet">1m</span>}<OiChip verdict={signal.oi?.verdict} /></div>
         </div>
         <div className="pos-pnl"><div className="tiny muted">Level</div><div className="v num" style={{ fontSize: 18 }}>₹{num(signal.level)}</div></div>
       </div>
@@ -66,6 +66,12 @@ function SignalCard({ signal }: { signal: Signal }) {
           <KV k="Stop (low)" v={num(signal.stopLoss ?? c.low)} tone="down" />
           <KV k="Entry" v={num(signal.entryReference)} />
           <KV k="Target" v={num(signal.target)} tone="up" />
+        </div>
+      )}
+      {signal.oi && (
+        <div className="small" style={{ marginTop: 10 }}>
+          <b>OI</b> <span className="muted">· {signal.oi.label}</span>
+          {signal.oi.oiAtBreakdown !== null && signal.oi.oiAtConfirmation !== null && <span className="muted num"> ({signal.oi.oiAtBreakdown.toLocaleString("en-IN")} → {signal.oi.oiAtConfirmation.toLocaleString("en-IN")})</span>}
         </div>
       )}
       <div className={`banner ${placed ? "info" : failed ? "warn" : "info"}`} style={{ marginTop: 10 }}>{signal.validation}</div>

@@ -11,7 +11,8 @@ export type PdlBfConfig = {
   underlyings: string[]; optionTypes: Array<"CE" | "PE">; strikesAroundAtm: number; minPremium: number; maxPremium: number;
   minVolume: number; minOpenInterest: number; maxSpreadPct: number; maxEntryGapPct: number; minBreakdownDepthPct: number;
   maxBreakdownDepthPct: number; setupTimeoutCandles: number; entryStartMinutes: number; entryEndMinutes: number;
-  minPreviousSessionCandles: number; sameCandleConfirmation: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", boolean>; allowSameCandleConfirmation: boolean; maxQuoteAgeSeconds: number; ranking: string;
+  minPreviousSessionCandles: number; sameCandleConfirmation: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", boolean>; allowSameCandleConfirmation: boolean;
+  oiConfirmation: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", OiMode>; oiMinChangePct: number; maxQuoteAgeSeconds: number; ranking: string;
   slippagePct: number; trade1Lots: number; trade2Enabled: boolean; trade2Lots: number;
   scaleOut: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", ScaleOut>; indexMode: "FIRST_CONFIRMED" | "ALL"; minDelta: number; maxDelta: number;
 };
@@ -22,11 +23,21 @@ export type ScannerRow = {
   p4hl: number | null; levelKind: "PDL" | "P4HL" | null;
 };
 
+export type OiMode = "OFF" | "ADVISORY" | "REQUIRED";
+export type OiVerdict = "SUPPORTS" | "NEUTRAL" | "AGAINST" | "NO_DATA";
+export type OiReading = {
+  verdict: OiVerdict; pattern: "SHORT_COVERING" | "LONG_BUILDUP" | "WRITERS_ADDING" | "FLAT" | "NO_DATA";
+  oiChangePct: number | null; dipOiChangePct: number | null; recoveryOiChangePct: number | null; oiAtBreakdown: number | null; oiAtConfirmation: number | null;
+  opposite: { symbol: string; pattern: "WRITING" | "UNWINDING" | "FLAT" | "NO_DATA"; oiChangePct: number | null; priceChangePct: number | null } | null;
+  ivSpike: boolean; label: string; computedAt: number;
+};
+
 export type Signal = {
   setupId: string; underlying: string; symbol: string; optionType: "CE" | "PE"; strike: number; expiry: string; pdl: number;
   levelKind: "PDL" | "P4HL"; level: number; breakdownTime: string | null; breakdownPrice: number | null; lowestAfterBreakdown: number | null; breakdownDepthPct: number | null;
   confirmation: { time: string; open: number; high: number; low: number; close: number; volume: number } | null;
   entryReference: number | null; stopLoss: number | null; target: number | null; riskReward: number; validation: string; state: SetupState;
+  oi?: OiReading | null;
 };
 
 export type Ladder = { t1: { price: number; quantity: number; done: boolean }; t2: { price: number; quantity: number; done: boolean }; breakeven: number; trailGap: number };
@@ -46,6 +57,7 @@ export type JournalEntry = {
   exitReason: string | null; outcome: string | null; highestPremium: number | null; lowestPremium: number | null; holdingMinutes: number | null;
   grossPnl: number | null; charges: number | null; netPnl: number | null; rMultiple: number | null; tradeType?: "5M" | "1M";
   scaleOuts?: Array<{ exitTime: string; exitPrice: number; exitReason: string; quantity: number; grossPnl: number; charges: number; netPnl: number }>; notes: string;
+  oiMode?: OiMode; oiVerdict?: OiVerdict; oiPattern?: string; oiChangePct?: number | null; oppositeOiChangePct?: number | null; oiIvSpike?: boolean; oiLabel?: string;
 };
 
 export type GroupStats = { trades: number; wins: number; netPnl: number; winRate: number };
@@ -53,7 +65,7 @@ export type Performance = {
   totalBreakdowns: number; confirmedSignals: number; today: { breakdowns: number; confirmed: number };
   executedTrades: number; openTrades: number; winningTrades: number; losingTrades: number; winRate: number; averageWin: number; averageLoss: number;
   profitFactor: number | null; grossPnl: number; charges: number; netPnl: number; maxDrawdown: number; maxConsecutiveLosses: number;
-  averageHoldingMinutes: number; averageR: number; byLevel: Record<string, GroupStats>; byTrade: Record<string, GroupStats>; byOptionType: Record<string, GroupStats>;
+  averageHoldingMinutes: number; averageR: number; byLevel: Record<string, GroupStats>; byTrade: Record<string, GroupStats>; byOi?: Record<string, GroupStats>; byOiPattern?: Record<string, GroupStats>; byOptionType: Record<string, GroupStats>;
   byOutcome: Record<string, number>;
 };
 

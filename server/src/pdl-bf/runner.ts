@@ -9,6 +9,7 @@ import { getScalper } from "../lib/scalper-instance";
 import { ensureScalperMonitor } from "./scalper-monitor";
 import { optionChain, optionHistory } from "../groww/market-data";
 import * as store from "./journal-store";
+import { OiRecorder, readOi, type OiReading } from "../strategy/pdl-bf-oi";
 
 /*
  * Ported from TradePlusAI apps/web/lib/pdl-bf/runner.ts. The strategy flow is unchanged; only the
@@ -59,6 +60,8 @@ export type ConfirmedSignal = {
   breakdownTime: string | null; breakdownPrice: number | null; lowestAfterBreakdown: number | null; breakdownDepthPct: number | null;
   confirmation: { time: string; open: number; high: number; low: number; close: number; volume: number } | null;
   entryReference: number | null; stopLoss: number | null; target: number | null; riskReward: number; validation: string; state: PdlBfState;
+  /** Open-interest reading from the breakdown to the confirmation (null when OI confirmation is off). */
+  oi: OiReading | null;
 };
 export type RunResult = { placed: boolean; waiting: boolean; blockedByOpenTrade?: boolean; error?: string; summary: string; position?: PositionView; reasons?: string[] };
 
@@ -74,6 +77,8 @@ type State = {
   placed: Map<string, Placed>; journalLoaded: boolean; journalCache: Map<string, PdlBfJournalEntry>;
   alerts: PdlBfAlert[]; lastStates: Map<string, string>; dataHealthy: Map<string, boolean>; lastScanAt: Map<string, number>;
   counters: { breakdowns: Set<string>; confirmed: Set<string> };
+  /** Today's OI history per contract (from the option chain) and the OI reading per confirmed setup. */
+  oi: OiRecorder; oiReadings: Map<string, { reading: OiReading; final: boolean }>;
 };
 
 const holder = globalThis as typeof globalThis & { __tradepulsePdlBf?: State };
@@ -81,8 +86,12 @@ const fresh = (): State => ({
   deps: null, origin: "", config: pdlBfConfig(), configLoaded: false, configHistory: [], date: "", levels: new Map(), candles: new Map(), setups: new Map(), setups1m: new Map(), strikeNotes: new Map(), info: new Map(),
   scanner: new Map(), signals: new Map(), validation: new Map(), placed: new Map(), journalLoaded: false, journalCache: new Map(), alerts: [], lastStates: new Map(),
   dataHealthy: new Map(), lastScanAt: new Map(), counters: { breakdowns: new Set(), confirmed: new Set() },
+  oi: new OiRecorder(), oiReadings: new Map(),
 });
 const state = (holder.__tradepulsePdlBf ??= fresh());
+// A state object from before OI existed (hot reload) gets the new fields.
+state.oi ??= new OiRecorder();
+state.oiReadings ??= new Map();
 const PDL_BF_INDICES = new Set(["NIFTY", "BANKNIFTY", "SENSEX"]);
 const ACTIVE: PdlBfState[] = ["BREAKDOWN_DETECTED", "WAITING_FOR_RECOVERY", "CONFIRMED", "ENTRY_PENDING", "POSITION_OPEN"];
 /** The scanner shows one row per contract: its most advanced setup across both levels. */
@@ -158,6 +167,7 @@ function rollDay(now: number) {
   state.date = today;
   state.levels.clear(); state.candles.clear(); state.setups.clear(); state.setups1m.clear(); state.strikeNotes.clear(); state.scanner.clear(); state.signals.clear(); state.validation.clear();
   state.lastStates.clear(); state.counters = { breakdowns: new Set(), confirmed: new Set() };
+  state.oi.clear(); state.oiReadings.clear();
   for (const [setupId, placed] of state.placed) if (!setupId.includes(`:${today}:`)) state.placed.delete(setupId);
 }
 
@@ -197,7 +207,8 @@ function trackTransitions(underlying: string, setup: PdlBfSetup, ltp: number | n
   }
   if (setup.confirmation && !state.counters.confirmed.has(key)) {
     state.counters.confirmed.add(key);
-    alert({ ...base, level: "INFO", type: "CONFIRMED", state: "CONFIRMED", price: setup.confirmation.close, text: `Breakdown failure confirmed: ${c.symbol} ${istTimeLabel(setup.confirmation.time)} candle closed ₹${setup.confirmation.close} > ${name} ₹${setup.reference.level}. SL ₹${setup.stopLoss}; entry on the next candle, target 1:${setup.reference.riskReward}.` });
+    const oi = state.oiReadings.get(key)?.reading;
+    alert({ ...base, level: "INFO", type: "CONFIRMED", state: "CONFIRMED", price: setup.confirmation.close, text: `Breakdown failure confirmed: ${c.symbol} ${istTimeLabel(setup.confirmation.time)} candle closed ₹${setup.confirmation.close} > ${name} ₹${setup.reference.level}. SL ₹${setup.stopLoss}; entry on the next candle, target 1:${setup.reference.riskReward}.${oi ? ` OI: ${oi.label} (${oi.verdict.toLowerCase().replace("_", " ")}).` : ""}` });
   }
   if (setup.state === "INVALIDATED" || setup.state === "EXPIRED") alert({ ...base, level: "WARN", type: setup.state, text: `${c.symbol} setup ${setup.state.toLowerCase()}: ${setup.invalidationReason ?? setup.events.at(-1)?.text ?? ""}` });
   if (setup.breakdownTime !== null) {
@@ -207,6 +218,7 @@ function trackTransitions(underlying: string, setup: PdlBfSetup, ltp: number | n
       lowestAfterBreakdown: setup.lowestAfterBreakdown, confirmationTime: setup.confirmation ? new Date(setup.confirmation.time).toISOString() : null,
       confirmation: setup.confirmation ? { open: setup.confirmation.open, high: setup.confirmation.high, low: setup.confirmation.low, close: setup.confirmation.close, volume: setup.confirmation.volume } : null,
       entryReferencePrice: null, stopLoss: setup.stopLoss, target: null, invalidationReason: setup.invalidationReason, updatedAt: new Date(deps().now()).toISOString(),
+      oi: oiRecord(setup.setupId),
     }).catch(() => undefined);
   }
 }
@@ -236,6 +248,8 @@ export async function runPdlBf(underlying: string, options: { place: boolean } =
 
   // FR-01: the universe (ATM ± N strikes, CE and PE) plus every contract with a live setup.
   const rows = chain.contracts.filter((row) => row.symbol && row.strike > 0 && (!row.expiry || row.expiry >= state.date));
+  // OI history for the OI confirmation: every contract of the chain, sampled every 15 s.
+  for (const row of rows) state.oi.record(row.symbol, chain.updatedAt, Number(row.openInterest) || 0, row.premium > 0 ? row.premium : null);
   const universe = selectStrikes<{ row: ChainRow; strike: number; optionType: "CE" | "PE" }>(rows.map((row) => ({ row, strike: row.strike, optionType: optionTypeOf(row) })), chain.spot, config).map((item) => item.row);
   const active = [...state.setups.entries()].filter(([symbol, setups]) => !universe.some((row) => row.symbol === symbol) && setups.some((setup) => ACTIVE.includes(setup.state))).map(([symbol]) => rows.find((row) => row.symbol === symbol)).filter((row): row is ChainRow => Boolean(row));
   const scan = [...universe, ...active];
@@ -284,6 +298,11 @@ export async function runPdlBf(underlying: string, options: { place: boolean } =
     }
     const setup = headline([...setups, ...setups1m]);
     const p4hl = fourHourReferences(candles, levels, now, config).at(-1)?.level ?? null;
+    if (config.oiConfirmation[underlying as keyof typeof config.oiConfirmation] !== "OFF") {
+      const minute = setups1m.length ? state.candles.get(`${row.symbol}@1m`)?.candles ?? [] : [];
+      for (const item of setups) updateOiReading(item, row, rows, candles, config.timeframeMinutes, now);
+      for (const item of setups1m) updateOiReading(item, row, rows, minute, 1, now);
+    }
     for (const item of [...setups, ...setups1m]) trackTransitions(underlying, item, row.premium || null);
     for (const item of [...setups, ...setups1m]) if (item.confirmation) state.signals.set(item.setupId, signalOf(underlying, item));
     const near = setup.state === "SCANNING" && row.premium > 0 && row.premium <= levels.previousDayLow * 1.02;
@@ -367,6 +386,14 @@ export async function runPdlBf(underlying: string, options: { place: boolean } =
     const { row, setup, kind } = candidate;
     const oneMinute = kind === "1M";
     const tradeName = oneMinute ? `trade 2 (1m, ${config.trade2Lots} lots)` : `trade 1 (5m, ${config.trade1Lots} lot${config.trade1Lots === 1 ? "" : "s"})`;
+    const oiMode = config.oiConfirmation[underlying as keyof typeof config.oiConfirmation];
+    const oi = state.oiReadings.get(setup.setupId)?.reading ?? null;
+    if (oiMode === "REQUIRED" && oi?.verdict !== "SUPPORTS") {
+      const why = `OI_NOT_CONFIRMED: ${oi ? `${oi.label} (${oi.verdict.toLowerCase().replace("_", " ")})` : "no OI reading"}`;
+      reasons.push(`${row.symbol} ${tradeName}: ${why}`);
+      noteValidation(underlying, setup, `Entry skipped: ${why}`);
+      continue;
+    }
     const decision = validateEntry(setup, candidate.quote, now, config, { tradesToday, realizedToday: stats.realized, availableFunds: deps().availableFunds() }, oneMinute ? { lots: config.trade2Lots, pointTarget: scale.t2Points } : { lots: config.trade1Lots });
     if (!decision.ok) {
       reasons.push(`${row.symbol} ${tradeName}: ${decision.reason}`);
@@ -418,9 +445,10 @@ export async function runPdlBf(underlying: string, options: { place: boolean } =
       ...journalEntryOnFill(setup, {
         tradeId: position.id, entryTime: Date.parse(position.openedAt) || now, entryPrice: position.entry, quantity: position.quantity, lots: Math.round(position.quantity / lot),
         stopLoss: position.stop ?? plan.stopLoss, target: position.target ?? plan.target, entryReference: plan.entryReference, mode: "PAPER",
-        notes: `${tradeName}; ${name} setup; ${exits}; ${state.strikeNotes.get(underlying)?.split(" | ").find((item) => item.startsWith(row.symbol)) ?? `strike locked to the open ${underlying} trade`}; entry gap ${plan.entryGapPct}%; volume ${row.volume}; OI ${row.openInterest}`,
+        notes: `${tradeName}; ${name} setup; ${exits}; ${state.strikeNotes.get(underlying)?.split(" | ").find((item) => item.startsWith(row.symbol)) ?? `strike locked to the open ${underlying} trade`}; entry gap ${plan.entryGapPct}%; volume ${row.volume}; OI ${row.openInterest}${oi ? `; OI reading (${oiMode.toLowerCase()}): ${oi.label}` : ""}`,
       }, now),
       tradeType: kind,
+      ...(oi ? { oiMode, oiVerdict: oi.verdict, oiPattern: oi.pattern, oiChangePct: oi.oiChangePct, oppositeOiChangePct: oi.opposite?.oiChangePct ?? null, oiIvSpike: oi.ivSpike, oiLabel: oi.label } : {}),
     };
     state.journalCache.set(entry.tradeId, entry);
     state.placed.set(setup.setupId, { symbol: row.symbol, tradeId: position.id, status: { state: "POSITION_OPEN" } });
@@ -454,7 +482,13 @@ function signalRecord(underlying: string, setup: PdlBfSetup): store.PdlBfSignalR
     confirmationTime: setup.confirmation ? new Date(setup.confirmation.time).toISOString() : null,
     confirmation: setup.confirmation ? { open: setup.confirmation.open, high: setup.confirmation.high, low: setup.confirmation.low, close: setup.confirmation.close, volume: setup.confirmation.volume } : null,
     entryReferencePrice: null, stopLoss: setup.stopLoss, target: null, invalidationReason: setup.invalidationReason, updatedAt: new Date(deps().now()).toISOString(),
+    oi: oiRecord(setup.setupId),
   };
+}
+
+function oiRecord(setupId: string): store.PdlBfSignalRecord["oi"] {
+  const oi = state.oiReadings.get(setupId)?.reading;
+  return oi ? { verdict: oi.verdict, pattern: oi.pattern, oiChangePct: oi.oiChangePct, oppositeOiChangePct: oi.opposite?.oiChangePct ?? null, ivSpike: oi.ivSpike, label: oi.label } : null;
 }
 
 function signalOf(underlying: string, setup: PdlBfSetup): ConfirmedSignal {
@@ -468,7 +502,33 @@ function signalOf(underlying: string, setup: PdlBfSetup): ConfirmedSignal {
     entryReference: previous?.entryReference ?? null, stopLoss: previous?.stopLoss ?? setup.stopLoss, target: previous?.target ?? null, riskReward: setup.reference.riskReward,
     validation: state.validation.get(setup.setupId) ?? previous?.validation ?? (setup.state === "ENTRY_PENDING" ? "Validating" : setup.state === "EXPIRED" ? setup.invalidationReason ?? "Expired" : "Awaiting entry candle"),
     state: setup.state,
+    oi: state.oiReadings.get(setup.setupId)?.reading ?? null,
   };
+}
+
+/**
+ * The OI reading of a confirmed setup: the traded option's OI from the breakdown to the confirmation
+ * close, and the same-strike opposite option's. Recomputed on each scan until it has data (or for five
+ * minutes after the confirmation), then fixed.
+ */
+function updateOiReading(setup: PdlBfSetup, row: ChainRow, rows: ChainRow[], candles: PdlBfCandle[], timeframeMinutes: number, now: number) {
+  if (!setup.confirmation || setup.breakdownTime === null) return;
+  const known = state.oiReadings.get(setup.setupId);
+  if (known?.final) return;
+  const intervalMs = timeframeMinutes * 60_000;
+  const confirmAt = setup.confirmation.time + intervalMs;
+  const window = candles.filter((candle) => candle.time >= setup.breakdownTime! && candle.time <= setup.confirmation!.time);
+  const lowest = window.reduce<PdlBfCandle | null>((best, candle) => (!best || candle.low < best.low ? candle : best), null);
+  const optionType = optionTypeOf(row);
+  const opposite = rows.find((item) => item.strike === row.strike && optionTypeOf(item) !== optionType && (item.expiry || "") === (row.expiry || ""));
+  const reading = readOi({
+    optionType,
+    series: state.oi.get(row.symbol, candles, intervalMs),
+    opposite: opposite ? { symbol: opposite.symbol, optionType: optionTypeOf(opposite), series: state.oi.get(opposite.symbol) } : null,
+    breakdownAt: setup.breakdownTime, lowAt: lowest ? lowest.time + intervalMs : null, confirmAt,
+    thresholdPct: state.config.oiMinChangePct, toleranceMs: intervalMs + 60_000, now,
+  });
+  state.oiReadings.set(setup.setupId, { reading, final: reading.verdict !== "NO_DATA" ? now >= confirmAt : now > confirmAt + 5 * 60_000 });
 }
 
 /** Exit fills from the scalper update the journal: exit premium, time, reason, gross / net P&L and R. */

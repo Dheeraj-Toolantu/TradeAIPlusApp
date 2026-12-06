@@ -15,7 +15,8 @@ Use the bottom tab bar to switch screens. **Scanner** is the home screen.
 | **Settings** | Every strategy parameter (saved to `settings/pdlBfConfig`) and the engine / feed status |
 
 ## Same strategy as TradePlusAI
-These files are copied **unchanged** from TradePlusAI (only import paths differ):
+These files were copied from TradePlusAI (only import paths differed). Since then this app has added
+two settings of its own: same-candle confirmation per index, and the OI confirmation below.
 
 - `server/src/strategy/pdl-bf-engine.ts` contains the levels, the state machine, entry validation, sizing and strike scoring.
 - `server/src/strategy/pdl-bf-journal.ts` and `pdl-bf-backtest.ts` handle the journal, performance and the replay.
@@ -26,6 +27,24 @@ The runner, exit monitor and auto-trader are ported with only their data sources
 Groww directly instead of the Next.js routes. TradePlusAI's PDL-BF test suites are ported to
 `server/test`. That includes the 4,000-session check of the engine against an independent
 re-implementation of the rules. Run them with `npm test`.
+
+### OI confirmation (per index: Off / Advisory / Required)
+- **What it reads:** each confirmed setup gets an open-interest reading from the breakdown to the
+  confirmation close (`server/src/strategy/pdl-bf-oi.ts`). The patterns are:
+  - price up with OI down: **short covering** (trapped sellers buying back);
+  - OI up: **long buildup**;
+  - OI up in the dip and still up: **writers still adding**.
+- **The opposite option:** the same strike's opposite option is also checked: writers adding while its
+  price falls, or an **IV spike** when both premiums rise.
+- **Verdict:** *supports* (short covering or long buildup), *against* (writers adding or IV spike),
+  *neutral*, or *n/a* when there is no OI data.
+- **Where the OI comes from:** the option chain on every scan (sampled every 15 s), plus Groww's candles
+  when they carry an OI column.
+- **Advisory** (the default) records the reading on the signal, in the alert and notification, and in
+  the journal (columns `oiVerdict`, `oiPattern`, `oiChangePct`, …). It never blocks a trade. Journal →
+  Performance shows the win rate by OI reading.
+- **Required** enters only when the reading *supports* the trade.
+- Not in the backtest: past OI is not available.
 
 ## Run
 ```bash

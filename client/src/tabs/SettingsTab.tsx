@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, api, istDateTime, nativeApp, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
+import { ago, api, istDateTime, nativeApp, serverUrl, type Dashboard, type OiMode, type PdlBfConfig } from "../api";
 import { Icon, Switch } from "../components/ui";
 import { notificationsSupported, notifySetting, requestNotificationPermission } from "../notify";
 import { extractGrowwFields, extractToken, pasteText, readTextFromImage, textScanSupported, valueFromText } from "../scan";
@@ -96,6 +96,20 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan
             <Switch on={draft.sameCandleConfirmation[index]} label={`Same-candle confirmation ${index}`} onChange={(next) => set("sameCandleConfirmation", { ...draft.sameCandleConfirmation, [index]: next })} />
           </Field>
         ))}
+      </Group>
+
+      <Group title="Open interest (OI) confirmation">
+        {INDICES.map((index) => (
+          <Field key={index} label={`OI · ${index === "BANKNIFTY" ? "BANK NIFTY" : index}`} hint="Advisory: record the OI reading on signals and trades, never block. Required: enter only when OI supports it">
+            <select value={draft.oiConfirmation[index]} onChange={(event) => set("oiConfirmation", { ...draft.oiConfirmation, [index]: event.target.value as OiMode })}>
+              <option value="OFF">Off</option><option value="ADVISORY">Advisory</option><option value="REQUIRED">Required</option>
+            </select>
+          </Field>
+        ))}
+        {numberField("oiMinChangePct", "Min OI change (%)", "Smaller OI changes count as flat", 0.5)}
+        <div className="small muted" style={{ padding: "10px 16px" }}>
+          From the breakdown to the confirmation close: price up with OI down = short covering (trapped sellers buying back, strongest); OI up = long buildup; OI up in the dip and still up = writers still adding (against). The opposite option at the same strike should see writers adding while its price falls; if both premiums rise it is an IV spike (against). Journal → Performance shows the win rate by OI reading.
+        </div>
       </Group>
 
       <Group title="Trades & indices">

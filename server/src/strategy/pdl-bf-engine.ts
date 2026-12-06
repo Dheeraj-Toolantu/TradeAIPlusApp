@@ -29,8 +29,9 @@
  * exactly the same setup state from market data (nothing has to be remembered between calls except
  * which setups were traded).
  */
+import type { OiMode } from "./pdl-bf-oi";
 
-export type PdlBfCandle = { time: number; open: number; high: number; low: number; close: number; volume: number };
+export type PdlBfCandle = { time: number; open: number; high: number; low: number; close: number; volume: number; /** Open interest at the candle close (F&O candles that carry it). */ oi?: number };
 
 export type PdlBfState =
   | "SCANNING" | "BREAKDOWN_DETECTED" | "WAITING_FOR_RECOVERY" | "CONFIRMED" | "ENTRY_PENDING"
@@ -93,6 +94,13 @@ export type PdlBfConfig = {
    */
   sameCandleConfirmation: Record<PdlBfIndex, boolean>;
   allowSameCandleConfirmation: boolean;
+  /**
+   * Open-interest confirmation per index: OFF, ADVISORY (the OI reading is recorded on the signal and
+   * in the journal, never blocks) or REQUIRED (an entry needs the reading to support it).
+   */
+  oiConfirmation: Record<PdlBfIndex, OiMode>;
+  /** An OI change smaller than this percent counts as flat. */
+  oiMinChangePct: number;
   /** Quotes older than this suspend new entries. */
   maxQuoteAgeSeconds: number;
   ranking: PdlBfRanking;
@@ -148,6 +156,8 @@ export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
   minPreviousSessionCandles: 60,
   sameCandleConfirmation: { NIFTY: true, BANKNIFTY: true, SENSEX: true },
   allowSameCandleConfirmation: true,
+  oiConfirmation: { NIFTY: "ADVISORY", BANKNIFTY: "ADVISORY", SENSEX: "ADVISORY" },
+  oiMinChangePct: 2,
   maxQuoteAgeSeconds: 90,
   ranking: "RELATIVE_VOLUME",
   slippagePct: 0.3,
@@ -164,6 +174,7 @@ export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
   maxDelta: 0.7,
 };
 
+const OI_MODES: OiMode[] = ["OFF", "ADVISORY", "REQUIRED"];
 const RANKINGS: PdlBfRanking[] = ["VOLUME", "RELATIVE_VOLUME", "SPREAD", "RECOVERY_STRENGTH", "BREAKDOWN_DEPTH", "RECOVERY_SPEED", "OPEN_INTEREST"];
 const PDL_BF_UNDERLYINGS = ["NIFTY", "BANKNIFTY", "SENSEX"];
 
@@ -219,6 +230,11 @@ export function pdlBfConfig(input: Partial<Record<keyof PdlBfConfig, unknown>> =
     minPreviousSessionCandles: Math.floor(clampNum(raw.minPreviousSessionCandles, 1, 400, d.minPreviousSessionCandles)),
     sameCandleConfirmation,
     allowSameCandleConfirmation: Object.values(sameCandleConfirmation).every(Boolean),
+    oiConfirmation: Object.fromEntries((["NIFTY", "BANKNIFTY", "SENSEX"] as const).map((index) => {
+      const saved = raw.oiConfirmation && typeof raw.oiConfirmation === "object" ? String((raw.oiConfirmation as Record<string, unknown>)[index] ?? "").toUpperCase() : "";
+      return [index, (OI_MODES as string[]).includes(saved) ? saved : d.oiConfirmation[index]];
+    })) as Record<PdlBfIndex, OiMode>,
+    oiMinChangePct: clampNum(raw.oiMinChangePct, 0.1, 50, d.oiMinChangePct),
     maxQuoteAgeSeconds: clampNum(raw.maxQuoteAgeSeconds, 5, 3600, d.maxQuoteAgeSeconds),
     ranking: RANKINGS.includes(raw.ranking as PdlBfRanking) ? (raw.ranking as PdlBfRanking) : d.ranking,
     slippagePct: clampNum(raw.slippagePct, 0, 10, d.slippagePct),
@@ -252,7 +268,8 @@ export function normaliseCandles(candles: PdlBfCandle[]): PdlBfCandle[] {
     const time = candleMs(Number(candle.time));
     const [open, high, low, close] = [candle.open, candle.high, candle.low, candle.close].map(Number);
     if (![time, open, high, low, close].every(Number.isFinite) || time <= 0 || low <= 0 || high < low) continue;
-    byTime.set(time, { time, open, high, low, close, volume: Number.isFinite(Number(candle.volume)) ? Number(candle.volume) : 0 });
+    const oi = Number(candle.oi);
+    byTime.set(time, { time, open, high, low, close, volume: Number.isFinite(Number(candle.volume)) ? Number(candle.volume) : 0, ...(oi > 0 ? { oi } : {}) });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
 }

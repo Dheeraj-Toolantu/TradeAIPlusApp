@@ -56,7 +56,7 @@ export function newEvents(data: Dashboard, seen: Set<string>) {
     const id = `ready:${signal.setupId}`;
     if (seen.has(id)) continue;
     const level = signal.levelKind === "PDL" ? "previous-day low" : "previous 4H low";
-    events.push({ id, title: `Setup ready · ${signal.underlying} ${signal.strike} ${signal.optionType}`, body: `Breakdown failure confirmed at the ${level} ₹${num(signal.level)}. Entry ~₹${num(signal.entryReference)} · SL ₹${num(signal.stopLoss)} · Target ₹${num(signal.target)}` });
+    events.push({ id, title: `Setup ready · ${signal.underlying} ${signal.strike} ${signal.optionType}`, body: `Breakdown failure confirmed at the ${level} ₹${num(signal.level)}. Entry ~₹${num(signal.entryReference)} · SL ₹${num(signal.stopLoss)} · Target ₹${num(signal.target)}${signal.oi ? ` · OI: ${signal.oi.label}` : ""}` });
   }
   for (const event of data.autoTrader.events) {
     if (event.status !== "PLACED") continue;

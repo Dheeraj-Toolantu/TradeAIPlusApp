@@ -6,6 +6,14 @@ import { istDateOf, istTimeLabel, optionCharges, type PdlBfSetup } from "./pdl-b
  * The same rows feed the performance dashboard (spec 9 D) and the backtest report (spec 14).
  */
 export type PdlBfJournalEntry = {
+  /** Open-interest reading at the confirmation (rows from before OI confirmation lack it). */
+  oiMode?: "OFF" | "ADVISORY" | "REQUIRED";
+  oiVerdict?: "SUPPORTS" | "NEUTRAL" | "AGAINST" | "NO_DATA";
+  oiPattern?: string;
+  oiChangePct?: number | null;
+  oppositeOiChangePct?: number | null;
+  oiIvSpike?: boolean;
+  oiLabel?: string;
   tradeId: string;
   setupId: string;
   strategy: "PDL_BF";
@@ -192,6 +200,8 @@ export type PdlBfPerformance = {
   byLevel: Record<string, GroupStats>;
   /** Trade 1 (5-minute, fixed target) vs trade 2 (1-minute, scale-out). */
   byTrade: Record<string, GroupStats>;
+  byOi: Record<string, GroupStats>;
+  byOiPattern: Record<string, GroupStats>;
 };
 
 const premiumBucket = (price: number) => (price < 50 ? "<50" : price < 100 ? "50-100" : price < 200 ? "100-200" : price < 400 ? "200-400" : "400+");
@@ -248,6 +258,9 @@ export function performanceStats(entries: PdlBfJournalEntry[]): PdlBfPerformance
     byOutcome,
     byLevel: group((entry) => entry.levelKind ?? "PDL"),
     byTrade: group((entry) => (entry.tradeType === "1M" ? "1M" : "5M")),
+    // Win rate by OI reading: the advisory period's evidence for (or against) requiring OI.
+    byOi: group((entry) => entry.oiVerdict ?? "NOT_RECORDED"),
+    byOiPattern: group((entry) => entry.oiPattern ?? "NOT_RECORDED"),
   };
 }
 
@@ -259,7 +272,9 @@ export const JOURNAL_COLUMNS: Array<keyof PdlBfJournalEntry> = [
   "recoveryCandles", "recoveryBodyPct", "recoveryLowerWickPct", "recoveryClosePositionPct", "recoveryRelativeVolume",
   "entryReferencePrice", "entryTime", "entryPrice", "entrySlippage", "lots", "quantity", "stopLoss", "target", "riskPerUnit", "riskReward", "plannedRisk",
   "exitTime", "exitPrice", "exitReason", "outcome", "highestPremium", "lowestPremium", "holdingMinutes",
-  "grossPnl", "charges", "netPnl", "rMultiple", "status", "mode", "tradeType", "tradeId", "setupId", "notes",
+  "grossPnl", "charges", "netPnl", "rMultiple", "status", "mode", "tradeType",
+  "oiMode", "oiVerdict", "oiPattern", "oiChangePct", "oppositeOiChangePct", "oiIvSpike", "oiLabel",
+  "tradeId", "setupId", "notes",
 ];
 
 /** Times in the CSV are IST wall-clock (YYYY-MM-DD HH:MM) so the file reads naturally in a spreadsheet. */

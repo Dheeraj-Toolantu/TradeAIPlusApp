@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, istDateTime, istTime, num, pnlTone, signedInr, type BacktestResult, type Dashboard, type GroupStats, type JournalEntry, type Performance, nativeApp } from "../api";
-import { Empty, Icon, LevelChip, Segmented, TypeChip } from "../components/ui";
+import { Empty, Icon, LevelChip, Segmented, TypeChip, OiChip, oiVerdictLabel } from "../components/ui";
 
 const OUTCOME: Record<string, { label: string; tone: string }> = {
   TARGET_HIT: { label: "Target", tone: "up" }, STOPLOSS_HIT: { label: "Stop-loss", tone: "down" }, SQUARE_OFF: { label: "Square-off", tone: "" },
@@ -85,6 +85,8 @@ function PerformanceView({ performance: p }: { performance: Performance }) {
       </div>
       <Breakdown title="By level" groups={p.byLevel} label={(key) => (key === "P4HL" ? "4H low" : key)} />
       <Breakdown title="By trade" groups={p.byTrade} label={(key) => (key === "1M" ? "Trade 2 · 1m" : "Trade 1 · 5m")} />
+      <Breakdown title="By OI reading (advisory)" groups={p.byOi ?? {}} label={oiVerdictLabel} />
+      <Breakdown title="By OI pattern" groups={p.byOiPattern ?? {}} label={(key) => (key === "NOT_RECORDED" ? "Not recorded" : key.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()))} />
     </>
   );
 }
@@ -120,6 +122,7 @@ function TradeCard({ entry, open, onToggle }: { entry: JournalEntry; open: boole
             <LevelChip kind={entry.levelKind ?? "PDL"} />
             <span className={`chip ${entry.tradeType === "1M" ? "violet" : "accent"}`}>{entry.tradeType === "1M" ? "Trade 2 · 1m" : "Trade 1 · 5m"}</span>
             <span className={`chip ${outcome.tone}`}>{outcome.label}</span>
+            <OiChip verdict={entry.oiVerdict} />
           </div>
         </div>
         <div className="pos-pnl">
@@ -137,6 +140,7 @@ function TradeCard({ entry, open, onToggle }: { entry: JournalEntry; open: boole
           <div className="line"><span>Breakdown</span><span>{istDateTime(entry.breakdownTime)} · ₹{num(entry.breakdownPrice)} · low ₹{num(entry.lowestAfterBreakdown)} ({num(entry.breakdownDepthPct)}%)</span></div>
           <div className="line"><span>Confirmation</span><span>{istTime(entry.confirmationTime)} · O {num(entry.confirmationOpen)} H {num(entry.confirmationHigh)} L {num(entry.confirmationLow)} C {num(entry.confirmationClose)}</span></div>
           <div className="line"><span>Entry</span><span>signal ₹{num(entry.entryReferencePrice)} · fill ₹{num(entry.entryPrice)} (slip {num(entry.entrySlippage)}) · qty {entry.quantity}</span></div>
+          {entry.oiLabel && <div className="line"><span>OI ({(entry.oiMode ?? "ADVISORY").toLowerCase()})</span><span>{entry.oiLabel}</span></div>}
           <div className="line"><span>Risk</span><span>₹{num(entry.riskPerUnit)}/unit · planned ₹{num(entry.plannedRisk, 0)} · 1:{num(entry.riskReward)}</span></div>
           {(entry.scaleOuts ?? []).map((slice) => <div className="line" key={slice.exitTime + slice.exitReason}><span>{slice.exitReason.replace("SCALE_OUT_", "")}</span><span>{slice.quantity} @ ₹{num(slice.exitPrice)} · net {signedInr(slice.netPnl)}</span></div>)}
           {entry.status === "CLOSED" && <div className="line"><span>Result</span><span>gross {signedInr(entry.grossPnl)} · charges ₹{num(entry.charges)} · {num(entry.holdingMinutes, 0)} min</span></div>}

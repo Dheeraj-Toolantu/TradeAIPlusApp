@@ -19,6 +19,7 @@ export type PdlBfSignalRecord = {
   previousDayLow: number; levelKind?: "PDL" | "P4HL"; referenceLevel?: number; state: string; breakdownTime: string | null; breakdownPrice: number | null; lowestAfterBreakdown: number | null;
   confirmationTime: string | null; confirmation: { open: number; high: number; low: number; close: number; volume: number } | null;
   entryReferencePrice: number | null; stopLoss: number | null; target: number | null; invalidationReason: string | null; updatedAt: string;
+  oi?: { verdict: string; pattern: string; oiChangePct: number | null; oppositeOiChangePct: number | null; ivSpike: boolean; label: string } | null;
 };
 
 const clean = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;

@@ -190,6 +190,33 @@ describe("live runner: trade 2 (1m, 3 lots) and trade 1 (5m, 1 lot) on the same 
     expect(journal.find((entry) => entry.tradeType === "5M")).toMatchObject({ quantity: 65, status: "CLOSED", outcome: "TARGET_HIT" }); // fill + 35 passed its 1:2 target
   });
 
+  it("OI advisory: the OI reading is recorded on the signal and the journal, and the trade is placed", async () => {
+    // 1-minute candles with OI at each close: up in the dip (09:16), down on the recovery (09:17) → short covering.
+    const withOi = ONE_MIN.map((candle, index) => ({ ...candle, oi: [100_000, 110_000, 95_000, 95_000, 95_000][index] }));
+    const runner = await runnerWith({ NIFTY: () => [row(NIFTY, 102)] }, { [NIFTY]: day(withOi) });
+    vi.setSystemTime(ist(DAY, "09:18", 6));
+    const result = await runner.runPdlBf("NIFTY");
+    expect(result.placed).toBe(true);
+    const dashboard = await runner.pdlBfDashboard();
+    const signal = dashboard.signals.find((item) => item.setupId.startsWith("PDLBF1M:"))!;
+    expect(signal.oi).toMatchObject({ verdict: "SUPPORTS", pattern: "SHORT_COVERING", oiChangePct: -5, dipOiChangePct: 10 });
+    await vi.waitFor(async () => expect((await runner.pdlBfDashboard()).journal.length).toBe(1));
+    const entry = (await runner.pdlBfDashboard()).journal[0];
+    expect(entry).toMatchObject({ oiMode: "ADVISORY", oiVerdict: "SUPPORTS", oiPattern: "SHORT_COVERING", oiChangePct: -5 });
+    expect(entry.notes).toMatch(/OI reading \(advisory\): Short covering · CE OI −5.0%/);
+    expect(dashboard.alerts.find((item) => item.type === "CONFIRMED" && /PDLBF1M|09:17/.test(item.text))?.text).toMatch(/OI: Short covering/);
+  });
+
+  it("OI required: an entry whose OI reading does not support it is skipped", async () => {
+    // OI keeps rising through the dip and the recovery: writers still adding.
+    const withOi = ONE_MIN.map((candle, index) => ({ ...candle, oi: [100_000, 110_000, 121_000, 121_000, 121_000][index] }));
+    const runner = await runnerWith({ NIFTY: () => [row(NIFTY, 102)] }, { [NIFTY]: day(withOi) }, { oiConfirmation: { NIFTY: "REQUIRED", BANKNIFTY: "ADVISORY", SENSEX: "ADVISORY" } });
+    vi.setSystemTime(ist(DAY, "09:18", 6));
+    const result = await runner.runPdlBf("NIFTY");
+    expect(result.placed).toBe(false);
+    expect(result.error).toMatch(/OI_NOT_CONFIRMED: Writers still adding/);
+  });
+
   it("several strikes confirm: the best delta / gamma / theta strike is traded; then the strike is locked", async () => {
     const OTHER = "NIFTY26N1024900CE";
     const contracts = () => [row(OTHER, 102, { delta: 0.42, theta: -16, gamma: 0.0009 }), row(NIFTY, 102)];

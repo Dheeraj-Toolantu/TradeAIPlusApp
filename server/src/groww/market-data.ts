@@ -117,8 +117,9 @@ export async function optionHistory(symbol: string, timeframe: string, daysInput
   const rows = (payload?.candles ?? []) as unknown[];
   return rows.flatMap((row) => {
     if (!Array.isArray(row) || row.length < 5) return [];
-    const [time, open, high, low, close, volume] = row.map(Number);
-    return [time, open, high, low, close].every(Number.isFinite) ? [{ time, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0 }] : [];
+    // F&O candles may carry open interest as a 7th column.
+    const [time, open, high, low, close, volume, oi] = row.map(Number);
+    return [time, open, high, low, close].every(Number.isFinite) ? [{ time, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0, ...(oi > 0 ? { oi } : {}) }] : [];
   });
 }
 

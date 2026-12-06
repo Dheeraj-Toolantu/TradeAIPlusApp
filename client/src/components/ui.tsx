@@ -42,6 +42,17 @@ export function LevelChip({ kind, rr }: { kind: "PDL" | "P4HL" | null | undefine
   return <span className={`chip ${kind === "PDL" ? "accent" : "violet"}`}>{kind === "PDL" ? "PDL" : "4H low"}{rr ? ` · 1:${rr}` : ""}</span>;
 }
 
+const OI_META: Record<string, { label: string; tone: string }> = {
+  SUPPORTS: { label: "OI supports", tone: "up" }, NEUTRAL: { label: "OI neutral", tone: "info" }, AGAINST: { label: "OI against", tone: "down" }, NO_DATA: { label: "OI n/a", tone: "" },
+};
+/** The OI verdict of a setup or trade (advisory unless OI is set to Required). */
+export function OiChip({ verdict }: { verdict: string | null | undefined }) {
+  if (!verdict) return null;
+  const meta = OI_META[verdict] ?? { label: `OI ${verdict.toLowerCase()}`, tone: "" };
+  return <span className={`chip ${meta.tone}`}>{meta.label}</span>;
+}
+export const oiVerdictLabel = (verdict: string) => (verdict === "NOT_RECORDED" ? "Not recorded" : OI_META[verdict]?.label.replace("OI ", "") ?? verdict);
+
 export function Empty({ glyph, children }: { glyph: string; children: ReactNode }) {
   return <div className="card empty"><span className="glyph">{glyph}</span>{children}</div>;
 }
