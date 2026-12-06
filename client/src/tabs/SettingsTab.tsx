@@ -69,7 +69,7 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan
         <b style={{ color: "var(--text)" }}>PDL-BF · Previous Day / 4H Low Breakdown Failure</b>
         <ul>
           <li>Each option contract's own lows: the previous-day low (PDL, target 1:{draft.riskReward}) and the previous 4-hour candle's low (4H candles 09:15-13:15 and 13:15-15:30, target 1:{draft.fourHourRiskReward}).</li>
-          <li>A breach below the level → wait (no entry) → BUY on the next candle after a completed candle closes back above it. SL = the confirmation candle's low.</li>
+          <li>A breach below the level → wait (no entry) → BUY on the next candle after a completed candle closes back above it{draft.confirmGreenCandle || draft.confirmMinBodyPct > 0 || draft.confirmMinRelativeVolume > 0 ? ` as a strong candle (${[draft.confirmGreenCandle && "green", draft.confirmMinBodyPct > 0 && `body ≥ ${draft.confirmMinBodyPct}% of its range, no doji`, draft.confirmMinRelativeVolume > 0 && `volume ≥ ${draft.confirmMinRelativeVolume}× the last 5 candles`].filter(Boolean).join(", ")})` : ""}. SL = the confirmation candle's low.</li>
           <li>Two trades on one strike: trade 1 = {draft.trade1Lots} lot on a 5m close back above the level (R:R target); trade 2 = {draft.trade2Lots} lots on a 1m close: 1 lot at +T1 points (stop → breakeven), 1 lot at +T2 or breakeven, the last lot trailed, never below breakeven.</li>
           <li>Strike = the confirmed one with the best delta / gamma / theta, one per index; {draft.indexMode === "FIRST_CONFIRMED" ? "only the index that confirms first trades until its trades exit" : "every index trades"}. Entries {hhmm(draft.entryStartMinutes)}-{hhmm(draft.entryEndMinutes)} IST, square-off 15:30.</li>
         </ul>
@@ -96,6 +96,15 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan
             <Switch on={draft.sameCandleConfirmation[index]} label={`Same-candle confirmation ${index}`} onChange={(next) => set("sameCandleConfirmation", { ...draft.sameCandleConfirmation, [index]: next })} />
           </Field>
         ))}
+      </Group>
+
+      <Group title="Confirmation candle">
+        {boolField("confirmGreenCandle", "Green candle only", "The candle that closes back above the level must close above its open")}
+        {numberField("confirmMinBodyPct", "Min body (% of range)", "No doji: the body must be at least this share of the candle's high-low range", 5)}
+        {numberField("confirmMinRelativeVolume", "Min volume (× avg)", "Volume vs the average of the 5 candles before it; 0 = no volume check", 0.1)}
+        <div className="small muted" style={{ padding: "10px 16px" }}>
+          A close above the level that fails any of these does not confirm: the setup keeps waiting for a strong close (the Signals log says why). Applies to trade 1 (5m) and trade 2 (1m), both levels, and the backtest.
+        </div>
       </Group>
 
       <Group title="Open interest (OI) confirmation">

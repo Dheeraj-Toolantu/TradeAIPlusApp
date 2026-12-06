@@ -28,6 +28,17 @@ Groww directly instead of the Next.js routes. TradePlusAI's PDL-BF test suites a
 `server/test`. That includes the 4,000-session check of the engine against an independent
 re-implementation of the rules. Run them with `npm test`.
 
+### Confirmation candle: green, no doji, good volume
+A completed candle closing back above the level confirms only when it is a strong candle:
+- **green:** close above open;
+- **not a doji:** body at least 30% of its high-low range;
+- **good volume:** at least 1× the average of the 5 candles before it, from any day, so the 09:15
+  candle is compared with the previous session's last candles.
+
+A close above the level that fails any of these does not confirm. The setup keeps waiting for a
+strong close, and its event log says which check failed. This covers same-candle sweeps, both levels,
+trade 1 (5m), trade 2 (1m) and the backtest. All three values are in Settings → Confirmation candle.
+
 ### OI confirmation (per index: Off / Advisory / Required)
 - **What it reads:** each confirmed setup gets an open-interest reading from the breakdown to the
   confirmation close (`server/src/strategy/pdl-bf-oi.ts`). The patterns are:

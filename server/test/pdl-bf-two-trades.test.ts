@@ -141,7 +141,8 @@ describe("live runner: trade 2 (1m, 3 lots) and trade 1 (5m, 1 lot) on the same 
         availableFunds: () => 1_000_000,
       },
     });
-    await runner.setPdlBfConfig({ minVolume: 0, strikesAroundAtm: 2, optionTypes: ["CE"], ...settings });
+    // The fixtures' candles have flat volume: the candle-quality check is tested in pdl-bf-strategy.test.ts.
+    await runner.setPdlBfConfig({ minVolume: 0, strikesAroundAtm: 2, optionTypes: ["CE"], confirmGreenCandle: false, confirmMinBodyPct: 0, confirmMinRelativeVolume: 0, ...settings });
     return runner;
   }
   const NIFTY = "NIFTY26N1024800CE";

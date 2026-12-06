@@ -70,12 +70,23 @@ type Expected = { state: string; breakdownTime: number | null; confirmationTime:
  *   breakdown  = a completed candle (starting inside the window) trades below L; no entry then;
  *   invalid    = the premium falls more than maxBreakdownDepthPct below L, or no close above L within
  *                setupTimeoutCandles candles of the breakdown candle (0, the default: no timeout, valid all day);
- *   confirm    = a completed candle closes strictly above L (the breakdown candle itself may, intrabar);
+ *   confirm    = a completed candle closes strictly above L (the breakdown candle itself may, intrabar)
+ *                and is a strong candle: green (close > open), body ≥ 30% of its high-low range, volume ≥
+ *                the average of the 5 candles before it (any day); a weaker close keeps waiting;
  *   stop       = the confirmation candle's low, rounded down to the tick;
  *   entry      = only during the next candle; if that candle completes without a trade the setup expires.
  * One setup per level per day (re-entry off).
  */
-function oracle(today: PdlBfCandle[], L: number, from: number, until: number, now: number): Expected {
+/** Closes above a level that the quality rule turned away (the random sessions must exercise it). */
+let weakCloses = 0;
+function oracle(today: PdlBfCandle[], L: number, from: number, until: number, now: number, previous: PdlBfCandle[]): Expected {
+  const history = [...previous, ...today];
+  const strong = (candle: PdlBfCandle) => {
+    const at = history.findIndex((item) => item.time * 1000 === candle.time);
+    const before = history.slice(Math.max(0, at - 5), at);
+    const average = before.length ? before.reduce((sum, item) => sum + item.volume, 0) / before.length : 0;
+    return candle.close > candle.open && (candle.close - candle.open) * 100 >= 30 * (candle.high - candle.low) && (average === 0 || candle.volume >= average);
+  };
   const done = today.map((candle) => ({ ...candle, time: candle.time * 1000 })).filter((candle) => candle.time >= from && candle.time + MIN5 <= now);
   let state = "SCANNING"; let breakdownTime: number | null = null; let lowest = Infinity; let confirmation: (PdlBfCandle | null) = null; let reason: string | null = null;
   const depthPct = () => r2(((L - lowest) / L) * 100);
@@ -85,13 +96,15 @@ function oracle(today: PdlBfCandle[], L: number, from: number, until: number, no
       if (!(candle.low < L)) continue;
       breakdownTime = candle.time; lowest = candle.low;
       if (depthPct() > config.maxBreakdownDepthPct) { state = "INVALIDATED"; reason = "BREAKDOWN_TOO_DEEP"; break; }
-      if (candle.close > L) { state = "CONFIRMED"; confirmation = candle; continue; }
+      if (candle.close > L && !strong(candle)) weakCloses += 1;
+      if (candle.close > L && strong(candle)) { state = "CONFIRMED"; confirmation = candle; continue; }
       state = "WAITING_FOR_RECOVERY"; continue;
     }
     if (state === "WAITING_FOR_RECOVERY") {
       lowest = Math.min(lowest, candle.low);
       if (depthPct() > config.maxBreakdownDepthPct) { state = "INVALIDATED"; reason = "BREAKDOWN_TOO_DEEP"; break; }
-      if (candle.close > L) { state = "CONFIRMED"; confirmation = candle; continue; }
+      if (candle.close > L && !strong(candle)) weakCloses += 1;
+      if (candle.close > L && strong(candle)) { state = "CONFIRMED"; confirmation = candle; continue; }
       if (config.setupTimeoutCandles > 0 && Math.round((candle.time - breakdownTime!) / MIN5) >= config.setupTimeoutCandles) { state = "INVALIDATED"; reason = "SETUP_TIMEOUT"; break; }
       continue;
     }
@@ -140,7 +153,7 @@ describe("engine vs the written rules (independent oracle), both levels", () => 
       const setups = evaluateAllLevels({ contract, levels: levels.levels!, candles: [...previous, ...today], now, config });
       for (const level of oracleLevels(previous, today, now)) {
         const engine = setups.find((setup) => setup.reference.kind === level.kind && setup.reference.level === level.L && setup.reference.from === level.from);
-        const expected = oracle(today, level.L, level.from, level.until, now);
+        const expected = oracle(today, level.L, level.from, level.until, now, previous);
         expect(view(engine), `run ${run} ${level.kind} ${level.L} at ${new Date(now).toISOString()}`).toEqual(expected);
         expect(engine!.reference.riskReward).toBe(level.kind === "PDL" ? 2 : 1.5);
         tally[`${level.kind}:${expected.state}`] = (tally[`${level.kind}:${expected.state}`] ?? 0) + 1;
@@ -152,5 +165,6 @@ describe("engine vs the written rules (independent oracle), both levels", () => 
     // The random sessions really exercised every outcome on both levels.
     for (const kind of ["PDL", "P4HL"]) for (const state of ["SCANNING", "WAITING_FOR_RECOVERY", "ENTRY_PENDING", "EXPIRED", "INVALIDATED"]) expect(tally[`${kind}:${state}`] ?? 0, `${kind}:${state}`).toBeGreaterThan(5);
     expect(compared).toBeGreaterThan(8000);
+    expect(weakCloses).toBeGreaterThan(500);
   });
 });

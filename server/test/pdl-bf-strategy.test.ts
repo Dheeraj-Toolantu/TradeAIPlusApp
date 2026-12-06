@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  evaluateAllLevels, evaluateContract, fourHourReferences, pdlBfConfig, previousDayLevels, rankCandidates, selectStrikes, validateEntry,
+  confirmationQuality, evaluateAllLevels, evaluateContract, istTimeLabel, fourHourReferences, pdlBfConfig, previousDayLevels, rankCandidates, selectStrikes, validateEntry,
   type EntryQuote, type PdlBfCandle, type PdlBfContractInfo, type PdlBfSetup,
 } from "../src/strategy/pdl-bf-engine";
 import { journalCsv, journalEntryOnFill, journalExitUpdate, performanceStats, type PdlBfJournalEntry } from "../src/strategy/pdl-bf-journal";
@@ -13,7 +13,10 @@ const DAY = "2026-11-03"; // Tuesday
 const ist = (date: string, hhmm: string) => Date.parse(`${date}T${hhmm}:00+05:30`);
 const sec = (ms: number) => Math.floor(ms / 1000);
 const MIN5 = 5 * 60_000;
-const config = pdlBfConfig({ minVolume: 0, maxPremium: 1000, minPremium: 1 });
+// These fixtures test the other rules with flat volume and small bodies: the candle-quality check is off
+// here and has its own tests ("confirmation candle quality").
+const QUALITY_OFF = { confirmGreenCandle: false, confirmMinBodyPct: 0, confirmMinRelativeVolume: 0 };
+const config = pdlBfConfig({ minVolume: 0, maxPremium: 1000, minPremium: 1, ...QUALITY_OFF });
 const contract: PdlBfContractInfo = { symbol: "NIFTY26N1024800CE", underlying: "NIFTY", optionType: "CE", strike: 24800, expiry: "2026-11-10", lotSize: 65, tickSize: 0.05, freezeQuantity: 1800 };
 
 /** A full previous session (75 five-minute candles) whose lowest low is exactly 100 and close 125. */
@@ -58,6 +61,53 @@ describe("FR-02 previous day low: per contract, previous valid session", () => {
   it("ignores today's candles when computing the level", () => {
     const result = previousDayLevels([...previousSession(), ...today([[90, 95, 50, 60]])], DAY, config);
     expect(result.levels?.previousDayLow).toBe(100);
+  });
+});
+
+describe("confirmation candle quality: green, not a doji, good volume", () => {
+  // Green (close > open), body ≥ 30% of the range, volume ≥ 1.2 × the 5 candles before it (default 1×).
+  const strict = pdlBfConfig({ minVolume: 0, maxPremium: 1000, minPremium: 1, confirmMinRelativeVolume: 1.2 });
+  const bars = (items: Array<[number, number, number, number, number]>) => items.map(([open, high, low, close, volume], index) => ({ time: sec(ist(DAY, "09:15") + index * MIN5), open, high, low, close, volume }));
+  const run = (items: Array<[number, number, number, number, number]>, hhmm: string, cfg = strict) => current(evaluateContract({ contract, levels: levelsOf(previousSession()), candles: [...previousSession(), ...bars(items)], now: ist(DAY, hhmm), config: cfg }));
+  const OPEN_AND_BREAK: Array<[number, number, number, number, number]> = [[110, 112, 103, 104, 1000], [103, 104, 97, 99, 1000]]; // breakdown at 09:20
+  const STRONG: [number, number, number, number, number] = [101, 108, 100.5, 107, 3000]; // green, body 80%, 2.1× volume
+
+  it("defaults: on, with body ≥ 30% and volume ≥ 1× the average; bad values fall back or clamp", () => {
+    expect(pdlBfConfig()).toMatchObject({ confirmGreenCandle: true, confirmMinBodyPct: 30, confirmMinRelativeVolume: 1 });
+    expect(pdlBfConfig({ confirmMinBodyPct: 500, confirmMinRelativeVolume: -1, confirmGreenCandle: "false" })).toMatchObject({ confirmMinBodyPct: 100, confirmMinRelativeVolume: 0, confirmGreenCandle: false });
+  });
+  it("a red candle closing above the level does not confirm; the next strong green close does", () => {
+    const red = run([...OPEN_AND_BREAK, [104, 106, 99, 101, 3000]], "09:31");
+    expect(red.state).toBe("WAITING_FOR_RECOVERY");
+    expect(red.events.at(-1)!.text).toMatch(/09:25 candle closed ₹101 above PDL ₹100 but is not a strong confirmation: not a green candle/);
+    const later = run([...OPEN_AND_BREAK, [104, 106, 99, 101, 3000], STRONG], "09:36");
+    expect(later).toMatchObject({ state: "ENTRY_PENDING", stopLoss: 100.5 });
+    expect(istTimeLabel(later.confirmation!.time)).toBe("09:30");
+  });
+  it("a doji (small body) closing above the level does not confirm", () => {
+    const doji = run([...OPEN_AND_BREAK, [100.5, 105, 98, 101, 3000]], "09:31");
+    expect(doji.state).toBe("WAITING_FOR_RECOVERY");
+    expect(doji.events.at(-1)!.text).toMatch(/doji \/ small body \(7.14% of the range, min 30%\)/);
+  });
+  it("a green candle on low volume does not confirm", () => {
+    const quiet = run([...OPEN_AND_BREAK, [99, 106, 98, 104, 1000]], "09:31");
+    expect(quiet.state).toBe("WAITING_FOR_RECOVERY");
+    expect(quiet.events.at(-1)!.text).toMatch(/low volume \(1× the 5-candle average, min 1.2×\)/);
+    expect(run([...OPEN_AND_BREAK, [99, 106, 98, 104, 1300]], "09:31").state).toBe("ENTRY_PENDING"); // 1.3×
+  });
+  it("same-candle sweep: a long-wick small-body candle waits; a strong one confirms itself", () => {
+    expect(run([[110, 112, 103, 104, 1000], [103, 106, 97, 104, 3000]], "09:26").state).toBe("WAITING_FOR_RECOVERY"); // body 11%
+    const strong = run([[110, 112, 103, 104, 1000], [99.5, 106, 97, 105.5, 3000]], "09:26"); // body 67%
+    expect(strong.state).toBe("ENTRY_PENDING");
+    expect(strong.recoveryCandles).toBe(0);
+  });
+  it("the 09:15 candle's volume is compared with the previous session's last candles", () => {
+    const quality = confirmationQuality({ time: ist(DAY, "09:15"), open: 99, high: 106, low: 98, close: 104, volume: 1100 }, previousSession().slice(-5), strict);
+    expect(quality).toMatchObject({ ok: false, relativeVolume: 1.1 });
+    expect(confirmationQuality({ time: 0, open: 99, high: 106, low: 98, close: 104, volume: 1100 }, [], strict).ok).toBe(true); // no history: volume not judged
+  });
+  it("with the check off, any close above the level confirms (the original rule)", () => {
+    expect(run([...OPEN_AND_BREAK, [104, 106, 99, 101, 1000]], "09:31", pdlBfConfig({ ...strict, confirmGreenCandle: false, confirmMinBodyPct: 0, confirmMinRelativeVolume: 0 })).state).toBe("ENTRY_PENDING");
   });
 });
 
