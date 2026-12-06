@@ -1,0 +1,85 @@
+import { useEffect, type ReactNode } from "react";
+import type { SetupState } from "../api";
+
+/** Line icons (24px grid). */
+export const Icon = {
+  scanner: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 17l5-5 4 3 7-8" /><path d="M14 7h5v5" /><path d="M3 21h18" /></svg>,
+  signals: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>,
+  journal: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3V4z" /><path d="M9 9h6M9 13h6M5 17a3 3 0 013-3h11" /></svg>,
+  settings: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></svg>,
+  refresh: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 11-3-6.7L21 8" /><path d="M21 3v5h-5" /></svg>,
+  download: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16" /></svg>,
+  play: <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z" /></svg>,
+};
+
+const STATE_META: Record<SetupState, { label: string; tone: string }> = {
+  SCANNING: { label: "Scanning", tone: "" },
+  BREAKDOWN_DETECTED: { label: "Breakdown", tone: "warn" },
+  WAITING_FOR_RECOVERY: { label: "Awaiting recovery", tone: "warn" },
+  CONFIRMED: { label: "Confirmed", tone: "info" },
+  ENTRY_PENDING: { label: "Entry candle", tone: "accent" },
+  POSITION_OPEN: { label: "In trade", tone: "up" },
+  TARGET_HIT: { label: "Target hit", tone: "up" },
+  STOPLOSS_HIT: { label: "Stop hit", tone: "down" },
+  INVALIDATED: { label: "Invalidated", tone: "down" },
+  EXPIRED: { label: "Expired", tone: "" },
+  EXCLUDED: { label: "Excluded", tone: "" },
+};
+export const stateTone = (state: SetupState) => STATE_META[state]?.tone ?? "";
+export function StateChip({ state }: { state: SetupState }) {
+  const meta = STATE_META[state] ?? { label: state, tone: "" };
+  return <span className={`chip ${meta.tone}`}>{meta.label}</span>;
+}
+export function TypeChip({ type }: { type: "CE" | "PE" }) {
+  return <span className={`chip ${type === "CE" ? "ce" : "pe"}`}>{type}</span>;
+}
+export function LevelChip({ kind, rr }: { kind: "PDL" | "P4HL" | null | undefined; rr?: number }) {
+  if (!kind) return null;
+  return <span className={`chip ${kind === "PDL" ? "accent" : "violet"}`}>{kind === "PDL" ? "PDL" : "4H low"}{rr ? ` · 1:${rr}` : ""}</span>;
+}
+
+export function Empty({ glyph, children }: { glyph: string; children: ReactNode }) {
+  return <div className="card empty"><span className="glyph">{glyph}</span>{children}</div>;
+}
+
+export function KV({ k, v, tone }: { k: string; v: ReactNode; tone?: string }) {
+  return <div className="kv"><div className="k">{k}</div><div className={`v num ${tone ?? ""}`}>{v}</div></div>;
+}
+
+export function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (next: boolean) => void; disabled?: boolean; label: string }) {
+  return <button type="button" role="switch" aria-checked={on} aria-label={label} className={`switch ${on ? "on" : ""}`} disabled={disabled} onClick={() => onChange(!on)} />;
+}
+
+export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: Array<{ value: T; label: ReactNode }>; onChange: (value: T) => void }) {
+  return (
+    <div className="segmented" role="tablist">
+      {options.map((option) => <button key={option.value} type="button" role="tab" aria-selected={value === option.value} className={value === option.value ? "active" : ""} onClick={() => onChange(option.value)}>{option.label}</button>)}
+    </div>
+  );
+}
+
+export function Sheet({ title, body, confirm, danger, onConfirm, onClose }: { title: string; body: ReactNode; confirm: string; danger?: boolean; onConfirm: () => void; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+        <div className="grab" />
+        <h3>{title}</h3>
+        <p>{body}</p>
+        <div className="actions">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className={`btn ${danger ? "danger" : "primary"}`} onClick={onConfirm}>{confirm}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function Toast({ text, error, onDone }: { text: string; error?: boolean; onDone: () => void }) {
+  useEffect(() => { const timer = setTimeout(onDone, 3800); return () => clearTimeout(timer); }, [text, onDone]);
+  return <div className={`toast ${error ? "error" : ""}`} role="status">{text}</div>;
+}

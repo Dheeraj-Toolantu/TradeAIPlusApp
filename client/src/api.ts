@@ -1,0 +1,101 @@
+/** Shapes returned by the TradeAI+ server (GET /api/pdl-bf), mirroring the TradePlusAI PDL-BF dashboard. */
+export type SetupState =
+  | "SCANNING" | "BREAKDOWN_DETECTED" | "WAITING_FOR_RECOVERY" | "CONFIRMED" | "ENTRY_PENDING"
+  | "POSITION_OPEN" | "TARGET_HIT" | "STOPLOSS_HIT" | "INVALIDATED" | "EXPIRED" | "EXCLUDED";
+
+export type ScaleOut = { t1Points: number; t2Points: number; trailPoints: number };
+export type PdlBfConfig = {
+  timeframeMinutes: number; riskReward: number; fourHourEnabled: boolean; fourHourRiskReward: number; maxTradesPerDay: number;
+  reEntry: boolean; maxSetupsPerContract: number; maxRiskPerTrade: number; maxDailyLoss: number; maxLots: number;
+  underlyings: string[]; optionTypes: Array<"CE" | "PE">; strikesAroundAtm: number; minPremium: number; maxPremium: number;
+  minVolume: number; minOpenInterest: number; maxSpreadPct: number; maxEntryGapPct: number; minBreakdownDepthPct: number;
+  maxBreakdownDepthPct: number; setupTimeoutCandles: number; entryStartMinutes: number; entryEndMinutes: number;
+  minPreviousSessionCandles: number; allowSameCandleConfirmation: boolean; maxQuoteAgeSeconds: number; ranking: string;
+  slippagePct: number; trade1Lots: number; trade2Enabled: boolean; trade2Lots: number;
+  scaleOut: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", ScaleOut>; indexMode: "FIRST_CONFIRMED" | "ALL"; minDelta: number; maxDelta: number;
+};
+
+export type ScannerRow = {
+  underlying: string; symbol: string; optionType: "CE" | "PE"; strike: number; expiry: string; pdl: number | null; pdh: number | null; pdc: number | null;
+  previousSessionDate: string | null; ltp: number | null; breakdownLow: number | null; state: SetupState; note: string; setupId: string | null; updatedAt: string;
+  p4hl: number | null; levelKind: "PDL" | "P4HL" | null;
+};
+
+export type Signal = {
+  setupId: string; underlying: string; symbol: string; optionType: "CE" | "PE"; strike: number; expiry: string; pdl: number;
+  levelKind: "PDL" | "P4HL"; level: number; breakdownTime: string | null; breakdownPrice: number | null; lowestAfterBreakdown: number | null; breakdownDepthPct: number | null;
+  confirmation: { time: string; open: number; high: number; low: number; close: number; volume: number } | null;
+  entryReference: number | null; stopLoss: number | null; target: number | null; riskReward: number; validation: string; state: SetupState;
+};
+
+export type Ladder = { t1: { price: number; quantity: number; done: boolean }; t2: { price: number; quantity: number; done: boolean }; breakeven: number; trailGap: number };
+export type Position = {
+  id: string; label: string; underlying: string; side: "CE" | "PE"; quantity: number; entry: number; value: number; pnl: number;
+  stop: number | null; target: number | null; ladder?: Ladder | null; highWater: number; openedAt: string; reason: string;
+  trail?: { rule: string; stage: string }; state: string; legs: Array<{ symbol: string; quantity: number; entry: number; ltp: number }>;
+};
+
+export type JournalEntry = {
+  tradeId: string; setupId: string; mode: string; status: "OPEN" | "CLOSED"; tradingDate: string; weekday: string; underlying: string; symbol: string;
+  optionType: "CE" | "PE"; strike: number; expiry: string; lotSize: number; previousDayLow: number; levelKind?: "PDL" | "P4HL"; referenceLevel?: number; referenceSource?: string;
+  breakdownTime: string | null; breakdownPrice: number | null; lowestAfterBreakdown: number | null; breakdownDepthPct: number | null;
+  confirmationTime: string | null; confirmationOpen: number | null; confirmationHigh: number | null; confirmationLow: number | null; confirmationClose: number | null;
+  recoveryCandles: number | null; entryReferencePrice: number; entryTime: string; entryPrice: number; entrySlippage: number; lots: number; quantity: number;
+  stopLoss: number; target: number; riskPerUnit: number; riskReward: number; plannedRisk: number; exitTime: string | null; exitPrice: number | null;
+  exitReason: string | null; outcome: string | null; highestPremium: number | null; lowestPremium: number | null; holdingMinutes: number | null;
+  grossPnl: number | null; charges: number | null; netPnl: number | null; rMultiple: number | null; tradeType?: "5M" | "1M";
+  scaleOuts?: Array<{ exitTime: string; exitPrice: number; exitReason: string; quantity: number; grossPnl: number; charges: number; netPnl: number }>; notes: string;
+};
+
+export type GroupStats = { trades: number; wins: number; netPnl: number; winRate: number };
+export type Performance = {
+  totalBreakdowns: number; confirmedSignals: number; today: { breakdowns: number; confirmed: number };
+  executedTrades: number; openTrades: number; winningTrades: number; losingTrades: number; winRate: number; averageWin: number; averageLoss: number;
+  profitFactor: number | null; grossPnl: number; charges: number; netPnl: number; maxDrawdown: number; maxConsecutiveLosses: number;
+  averageHoldingMinutes: number; averageR: number; byLevel: Record<string, GroupStats>; byTrade: Record<string, GroupStats>; byOptionType: Record<string, GroupStats>;
+  byOutcome: Record<string, number>;
+};
+
+export type Alert = { at: string; level: "INFO" | "WARN" | "HIGH"; type: string; underlying: string; symbol?: string; text: string };
+export type AutoEvent = { at: string; index: string; status: string; text: string };
+export type Dashboard = {
+  config: PdlBfConfig; scanner: Record<string, ScannerRow[]>; lastScanAt: Record<string, string>; signals: Signal[]; positions: Position[];
+  journal: JournalEntry[]; performance: Performance; alerts: Alert[]; strikeSelection: Record<string, string>; entryWindow: string;
+  autoTrader: { enabled: boolean; running: boolean; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; lastByIndex: Record<string, AutoEvent>; events: AutoEvent[] };
+  book: { date: string; realized: number; unrealized: number; total: number; trades: number; open: number; wins: number; losses: number; winRate: number };
+  engine: "on" | "off"; groww: boolean; marketOpen: boolean; safety: string | null; serverTime: string;
+  monitor: { running: boolean; lastTickAt: string | null; lastError: string | null; managedLegs: number };
+};
+
+export type BacktestResult = {
+  underlying: string; contracts: number; days: string[]; breakdowns: number; confirmedSetups: number;
+  skipped: Array<{ date: string; symbol: string; reason: string }>; trades: JournalEntry[]; performance: Performance; assumptions: string[];
+};
+
+async function call<T>(input: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
+  const body = await response.json().catch(() => ({})) as T & { error?: string };
+  if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
+  return body;
+}
+
+export const api = {
+  dashboard: () => call<Dashboard>("/api/pdl-bf"),
+  action: <T = Record<string, unknown>>(action: string, payload: Record<string, unknown> = {}) => call<T & { error?: string; summary?: string }>("/api/pdl-bf", { method: "POST", body: JSON.stringify({ action, ...payload }) }),
+  csvUrl: "/api/pdl-bf/journal.csv",
+};
+
+// ---- formatting ------------------------------------------------------------------------------
+const IST = 330 * 60_000;
+export const inr = (value: number | null | undefined, digits = 2) => (value === null || value === undefined || !Number.isFinite(value) ? "--" : `₹${value.toLocaleString("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`);
+export const signedInr = (value: number | null | undefined) => (value === null || value === undefined || !Number.isFinite(value) ? "--" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${inr(Math.abs(value))}`);
+export const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined || !Number.isFinite(value) ? "--" : value.toLocaleString("en-IN", { maximumFractionDigits: digits }));
+export const istTime = (value: string | number | null | undefined) => { const ms = typeof value === "number" ? value : Date.parse(String(value ?? "")); return Number.isFinite(ms) ? new Date(ms + IST).toISOString().slice(11, 16) : "--"; };
+export const istDateTime = (value: string | null | undefined) => { const ms = Date.parse(String(value ?? "")); return Number.isFinite(ms) ? new Date(ms + IST).toISOString().slice(5, 16).replace("T", " ") : "--"; };
+export const ago = (value: string | null | undefined, now = Date.now()) => {
+  const ms = Date.parse(String(value ?? ""));
+  if (!Number.isFinite(ms)) return "never";
+  const seconds = Math.max(0, Math.round((now - ms) / 1000));
+  return seconds < 60 ? `${seconds}s ago` : seconds < 3600 ? `${Math.round(seconds / 60)}m ago` : `${Math.round(seconds / 3600)}h ago`;
+};
+export const pnlTone = (value: number | null | undefined) => (!value ? "flat" : value > 0 ? "up" : "down");
