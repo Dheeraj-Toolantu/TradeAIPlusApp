@@ -62,7 +62,7 @@ export default function App() {
     finally { setBusy(null); }
   };
 
-  const onAuto = (enabled: boolean) => void run("auto", async () => { await api.action("auto", { enabled }); return enabled ? "Auto-execute on" : "Auto-execute off"; });
+  const onAuto = (enabled: boolean) => void run("auto", async () => { await api.action("auto", { enabled }); return enabled ? "Trading enabled" : "Trading disabled"; });
   const onScan = async (underlying: string) => { await run(`scan:${underlying}`, async () => (await api.action("scan", { underlying })).summary || "Scan complete"); };
   const onSave = (config: Partial<PdlBfConfig>) => run("config", async () => { await api.action("config", { config }); return "Settings saved"; });
   const doExit = (target: Position | "ALL") => {
@@ -95,7 +95,7 @@ export default function App() {
             {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
-            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} />}
+            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} />}
           </>
         )}
       </main>

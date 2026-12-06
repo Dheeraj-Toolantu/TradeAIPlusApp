@@ -10,7 +10,7 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
@@ -34,6 +34,15 @@ export function SettingsTab({ data, onSave, saving }: { data: Dashboard; onSave:
         <h1 className="page-title">Settings</h1>
         <p className="page-sub">PDL-BF strategy · paper trading</p>
       </div>
+
+      <Group title="Trading">
+        <Field
+          label="Enable trading"
+          hint={data.engine !== "on" ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+        >
+          <Switch on={data.autoTrader.enabled} disabled={data.engine !== "on" || autoBusy} label="Enable trading" onChange={onAuto} />
+        </Field>
+      </Group>
 
       <div className="card strategy-text">
         <b style={{ color: "var(--text)" }}>PDL-BF · Previous Day / 4H Low Breakdown Failure</b>
