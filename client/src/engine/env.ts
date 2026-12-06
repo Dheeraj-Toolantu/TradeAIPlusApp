@@ -3,10 +3,9 @@
  * the server). In the app those come from here, and the Groww key / secret from this device's storage.
  */
 type Env = Record<string, string | undefined>;
-const g = globalThis as typeof globalThis & { process?: { env: Env } };
-g.process ??= { env: {} } as never;
-g.process!.env ??= {};
-export const env: Env = g.process!.env;
+// Every `process.env` in the engine is compiled to globalThis.__tradeaiEnv (vite.config.ts define).
+const g = globalThis as typeof globalThis & { __tradeaiEnv?: Env };
+export const env: Env = (g.__tradeaiEnv ??= {});
 Object.assign(env, { ENGINE: "on", GROWW_TOKEN_CACHE_FILE: "off", NODE_ENV: "production" });
 
 const GROWW_KEY = "tradeai-groww";

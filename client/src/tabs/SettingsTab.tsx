@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, istDateTime, nativeApp, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
-import { Switch } from "../components/ui";
+import { ago, api, istDateTime, nativeApp, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
+import { Icon, Switch } from "../components/ui";
 import { QrScanSheet } from "../components/QrScanSheet";
 import { notificationsSupported, notifySetting, requestNotificationPermission } from "../notify";
-import { browserQrSupported, extractToken, pasteText, qrScanSupported, scanQrNative } from "../scan";
+import { browserQrSupported, extractGrowwFields, extractToken, pasteText, qrScanSupported, scanQrNative } from "../scan";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
@@ -185,27 +185,62 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
     : groww.source === "device" ? `Saved on this phone only (key …${groww.keyHint ?? ""})`
     : groww.source === "server" ? "Set on the server; saving here replaces it" : nativeApp ? "Needed for the option chain, candles and quotes; kept on this phone" : "Needed for the option chain, candles and quotes";
   const [token, setToken] = useState("");
+  const [shown, setShown] = useState<Record<"token" | "key" | "secret", boolean>>({ token: false, key: false, secret: false });
+  /** Eye: show / hide what is typed. In the Android app an empty field first loads the saved value (it lives on this phone). */
+  const toggleShow = async (field: "token" | "key" | "secret") => {
+    const next = !shown[field];
+    if (next && nativeApp && ((field === "token" && !token && groww.hasToken) || (field !== "token" && !(field === "key" ? apiKey : apiSecret) && groww.hasKey))) {
+      try {
+        const { groww: saved } = await api.action<{ groww: { accessToken: string; apiKey: string; apiSecret: string } }>("revealGroww");
+        if (field === "token") setToken(saved.accessToken); else if (field === "key") setApiKey(saved.apiKey); else setApiSecret(saved.apiSecret);
+      } catch { /* show the (empty) field anyway */ }
+    }
+    setShown((current) => ({ ...current, [field]: next }));
+  };
+  const eye = (field: "token" | "key" | "secret", label: string) => (
+    <button className="btn sm eye-btn" type="button" aria-label={`${shown[field] ? "Hide" : "Show"} ${label}`} aria-pressed={shown[field]} onClick={() => void toggleShow(field)}>{shown[field] ? Icon.eyeOff : Icon.eye}</button>
+  );
   const [tokenNote, setTokenNote] = useState("");
-  const [qrOpen, setQrOpen] = useState(false);
-  const fillToken = (text: string | null) => {
+  const [qrFor, setQrFor] = useState<"token" | "key" | "secret" | null>(null);
+  const LABEL = { token: "GROWW_ACCESS_TOKEN", key: "GROWW_API_KEY", secret: "GROWW_API_SECRET" } as const;
+  /**
+   * Fills from scanned or pasted text. A code holding several named values (JSON or NAME=value lines)
+   * fills every field it names at once; a bare value goes into the field whose Scan / Paste was tapped.
+   */
+  const fillFrom = (field: "token" | "key" | "secret", text: string | null) => {
     if (!text) return;
-    const value = extractToken(text);
-    setToken(value);
-    setTokenNote(value ? `Token read (…${value.slice(-4)}). Tap Save to use it.` : "No token found in that code.");
+    const named = extractGrowwFields(text);
+    const filled: string[] = [];
+    if (named.accessToken) { setToken(named.accessToken); filled.push(LABEL.token); }
+    if (named.apiKey) { setApiKey(named.apiKey); filled.push(LABEL.key); }
+    if (named.apiSecret) { setApiSecret(named.apiSecret); filled.push(LABEL.secret); }
+    if (!filled.length) {
+      const value = field === "token" ? extractToken(text) : text.trim();
+      if (!value) return setTokenNote("Nothing readable in that code.");
+      if (field === "token") setToken(value); else if (field === "key") setApiKey(value); else setApiSecret(value);
+      filled.push(LABEL[field]);
+    }
+    setTokenNote(`Filled ${filled.join(", ")}. Check with the eye, then tap Save.`);
   };
-  const scan = async () => {
+  const scan = async (field: "token" | "key" | "secret") => {
     setTokenNote("");
-    if (browserQrSupported()) return setQrOpen(true);
-    try { fillToken(await scanQrNative()); } catch (error) { setTokenNote(error instanceof Error ? error.message : "Scan failed"); }
+    if (browserQrSupported()) return setQrFor(field);
+    try { fillFrom(field, await scanQrNative()); } catch (error) { setTokenNote(error instanceof Error ? error.message : "Scan failed"); }
   };
-  const paste = async () => {
-    try { fillToken(await pasteText()); } catch { setTokenNote("Could not read the clipboard. Long-press the field and paste instead."); }
+  const paste = async (field: "token" | "key" | "secret") => {
+    try { fillFrom(field, await pasteText()); } catch { setTokenNote("Could not read the clipboard. Long-press the field and paste instead."); }
   };
+  const scanButton = (field: "token" | "key" | "secret") => qrScanSupported() && (
+    <button className="btn sm eye-btn" type="button" aria-label={`Scan ${LABEL[field]}`} title="Scan QR code" onClick={() => void scan(field)}>{Icon.qr}</button>
+  );
+  const pasteButton = (field: "token" | "key" | "secret") => (
+    <button className="btn sm eye-btn" type="button" aria-label={`Paste ${LABEL[field]}`} title="Paste" onClick={() => void paste(field)}>{Icon.paste}</button>
+  );
   const saveGroww = async () => {
     const payload: Record<string, unknown> = {};
     if (apiKey.trim() || apiSecret.trim()) Object.assign(payload, { apiKey: apiKey.trim(), apiSecret: apiSecret.trim() });
     if (token.trim()) payload.accessToken = token.trim();
-    if (await onCredentials(payload)) { setApiKey(""); setApiSecret(""); setToken(""); setTokenNote(""); }
+    if (await onCredentials(payload)) { setApiKey(""); setApiSecret(""); setToken(""); setTokenNote(""); setShown({ token: false, key: false, secret: false }); }
   };
   // All three are used together. Once saved, any one can be replaced on its own (e.g. the daily token);
   // the key and secret always go together.
@@ -224,15 +259,26 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
       <div className="cred">
         <label className="cred-label" htmlFor="groww-token">GROWW_ACCESS_TOKEN</label>
         <div className="cred-row">
-          <input id="groww-token" type="password" autoComplete="off" spellCheck={false} placeholder={groww.hasToken ? "Saved · enter a new token to replace" : "Access token"} aria-label="GROWW_ACCESS_TOKEN" value={token} onChange={(event) => { setToken(event.target.value); setTokenNote(""); }} />
-          {qrScanSupported() && <button className="btn sm" type="button" onClick={() => void scan()}>Scan</button>}
-          <button className="btn sm" type="button" onClick={() => void paste()}>Paste</button>
+          <input id="groww-token" type={shown.token ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={groww.hasToken ? "Saved · enter a new token to replace" : "Access token"} aria-label="GROWW_ACCESS_TOKEN" value={token} onChange={(event) => { setToken(event.target.value); setTokenNote(""); }} />
+          {eye("token", "GROWW_ACCESS_TOKEN")}
+          {scanButton("token")}
+          {pasteButton("token")}
         </div>
         <label className="cred-label" htmlFor="groww-key">GROWW_API_KEY</label>
-        <input id="groww-key" type="password" autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API key"} aria-label="GROWW_API_KEY" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+        <div className="cred-row">
+          <input id="groww-key" type={shown.key ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API key"} aria-label="GROWW_API_KEY" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+          {eye("key", "GROWW_API_KEY")}
+          {scanButton("key")}
+          {pasteButton("key")}
+        </div>
         <label className="cred-label" htmlFor="groww-secret">GROWW_API_SECRET</label>
-        <input id="groww-secret" type="password" autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API secret"} aria-label="GROWW_API_SECRET" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
-        {(tokenNote || tokenState) && <small className={tokenNote || /EXPIRED/.test(tokenState ?? "") ? "warn-text" : "muted small"}>{tokenNote || `Saved: ${tokenState}${groww.hasKey ? " · GROWW_API_KEY + SECRET renew it" : ""}`}</small>}
+        <div className="cred-row">
+          <input id="groww-secret" type={shown.secret ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API secret"} aria-label="GROWW_API_SECRET" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
+          {eye("secret", "GROWW_API_SECRET")}
+          {scanButton("secret")}
+          {pasteButton("secret")}
+        </div>
+        {(tokenNote || tokenState) && <small className={(tokenNote && !tokenNote.startsWith("Filled")) || (!tokenNote && /EXPIRED/.test(tokenState ?? "")) ? "warn-text" : "muted small"}>{tokenNote || `Saved: ${tokenState}${groww.hasKey ? " · GROWW_API_KEY + SECRET renew it" : ""}`}</small>}
         {!groww.canSave && <small className="warn-text">The server has no encryption key (SETTINGS_KEY), so credentials cannot be saved here. Re-run deploy.sh.</small>}
         <div className="cred-actions">
           {(groww.source === "app" || groww.source === "device") && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}
@@ -255,7 +301,7 @@ function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data
       )}
       {accessCode.set && <Field label="This device" hint="Forget the access code here; the app asks for it again"><button className="btn sm" onClick={onLock}>Lock</button></Field>}
       </>}
-      {qrOpen && <QrScanSheet onResult={(text) => { setQrOpen(false); fillToken(text); }} onClose={() => setQrOpen(false)} />}
+      {qrFor && <QrScanSheet onResult={(text) => { const field = qrFor; setQrFor(null); fillFrom(field, text); }} onClose={() => setQrFor(null)} />}
     </Group>
   );
 }

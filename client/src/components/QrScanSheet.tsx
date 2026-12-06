@@ -35,7 +35,7 @@ export function QrScanSheet({ onResult, onClose }: { onResult: (text: string) =>
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet qr-sheet" role="dialog" aria-modal="true" aria-label="Scan QR code" onClick={(event) => event.stopPropagation()}>
         <div className="grab" />
-        <h3>Scan the token's QR code</h3>
+        <h3>Scan a QR code</h3>
         <div className="qr-frame"><video ref={video} playsInline muted /><span className="qr-target" /></div>
         <p>{problem || "Point the camera at the QR code. It is read automatically."}</p>
         <div className="actions"><button className="btn block" onClick={onClose}>Cancel</button></div>

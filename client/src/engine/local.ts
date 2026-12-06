@@ -68,6 +68,11 @@ export async function localAction(body: Record<string, unknown>): Promise<Record
       }
       return { credentials: credentials(), summary: body.clear === true ? "Groww credentials removed from this phone" : "Groww credentials saved on this phone" };
     }
+    if (body.action === "revealGroww") {
+      // The values already live on this phone; they never leave it.
+      const saved = deviceGroww();
+      return { groww: { accessToken: saved?.accessToken ?? "", apiKey: saved?.apiKey ?? "", apiSecret: saved?.apiSecret ?? "" } };
+    }
     if (body.action === "takeOver") {
       const status = await takeOverLease();
       return { device: status, summary: status.thisDevice ? "This phone is now the trading engine" : "Could not take over (no connection to the database)" };

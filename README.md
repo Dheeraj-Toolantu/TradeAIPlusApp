@@ -104,8 +104,10 @@ firebase login
   `android-latest` release, or from the run's artifacts. Then open it on the phone and allow installs
   from that source. Every build is signed with the same key, so new versions install over the old one.
 - **First run:** go to Settings → Connections and enter all three Groww values together:
-  `GROWW_ACCESS_TOKEN`, `GROWW_API_KEY` and `GROWW_API_SECRET`. For the token, tap **Scan** to read its
-  QR code with the camera, or **Paste**. The app connects with the token. When the token expires, the
+  `GROWW_ACCESS_TOKEN`, `GROWW_API_KEY` and `GROWW_API_SECRET`. Each field has an eye button to show or hide
+  the value (on the phone it also reveals the saved one), a **Scan** button (QR code) and a **Paste**
+  button. A QR code that holds all three values fills every field in one scan. The values can be JSON
+  (`{"GROWW_ACCESS_TOKEN": "…", "GROWW_API_KEY": "…", "GROWW_API_SECRET": "…"}`) or `NAME=value` lines. The app connects with the token. When the token expires, the
   key and secret renew it. Later, you can replace the daily token on its own. All three stay on that
   phone.
 - **Auto-scan** scans every index every 5 seconds in market hours. It reuses cached Groww data and

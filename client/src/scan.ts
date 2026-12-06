@@ -49,3 +49,31 @@ export function extractToken(text: string): string {
   if (pair) return pair[1];
   return value.replace(/^Bearer\s+/i, "");
 }
+
+export type GrowwFields = { accessToken?: string; apiKey?: string; apiSecret?: string };
+const NAMES: Record<keyof GrowwFields, RegExp> = {
+  accessToken: /^(groww_access_token|access_token|accesstoken|token)$/i,
+  apiKey: /^(groww_api_key|api_key|apikey|key)$/i,
+  apiSecret: /^(groww_api_secret|api_secret|apisecret|secret)$/i,
+};
+const fieldOf = (name: string) => (Object.keys(NAMES) as Array<keyof GrowwFields>).find((field) => NAMES[field].test(name.trim()));
+
+/**
+ * Named Groww values in scanned / pasted text: JSON ({"GROWW_API_KEY": "…"}), env lines
+ * (GROWW_API_KEY=…), or a query string (api_key=…&api_secret=…). Empty when the text is a bare value.
+ */
+export function extractGrowwFields(text: string): GrowwFields {
+  const out: GrowwFields = {};
+  const value = text.trim();
+  try {
+    const json = JSON.parse(value) as Record<string, unknown>;
+    if (json && typeof json === "object") for (const [name, item] of Object.entries(json)) { const field = fieldOf(name); if (field && typeof item === "string" && item.trim()) out[field] = item.trim(); }
+    return out;
+  } catch { /* not JSON */ }
+  for (const match of value.matchAll(/(?:^|[\s&;,?])(?:export\s+)?([A-Za-z_]+)\s*[:=]\s*"?([^\s"&;,]+)"?/g)) {
+    const field = fieldOf(match[1]);
+    if (field && !out[field]) out[field] = match[2];
+  }
+  if (out.accessToken) out.accessToken = out.accessToken.replace(/^Bearer\s+/i, "");
+  return out;
+}
