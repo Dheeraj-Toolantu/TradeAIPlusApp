@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploys TradeAI+ PDL-BF to Firebase:
 #   - the trading server -> Cloud Run "tradeai-pdlbf" (Mumbai, asia-south1), always on (1 instance)
-#   - the mobile app      -> Firebase Hosting site "tradeai-pdlbf" (https://tradeai-pdlbf.web.app), /api/** -> Cloud Run
+#   - the mobile app      -> Firebase Hosting site "tradeai-pdlbf" (https://tradeai-pdlbf.web.app), built to call the Cloud Run URL
+# Without Cloud Run: ./deploy-hosting.sh publishes only the app; run the server anywhere (README).
 # Needs: gcloud and firebase CLIs logged in (gcloud auth login; firebase login), and the Blaze plan on the project.
 # The Groww API key / secret and the access code are entered in the app (Settings > Connections).
 # Only the new Hosting site is deployed: the TradePlusAI site, Firestore rules and data are not touched.
@@ -37,9 +38,11 @@ gcloud run deploy "$SERVICE" \
   --cpu 1 --memory 512Mi \
   --set-env-vars "ENGINE=${ENGINE:-on},SETTINGS_KEY=${SETTINGS_KEY}"
 
-echo "==> Building the mobile app"
+URL_RUN="$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')"
+
+echo "==> Building the mobile app (server: $URL_RUN)"
 npm ci --no-audit --no-fund
-npm run build
+VITE_API_URL="$URL_RUN" npm run build
 
 echo "==> Firebase Hosting site $SITE"
 firebase hosting:sites:create "$SITE" --project "$PROJECT" 2>/dev/null || echo "    site $SITE exists (or could not be created; see above)"

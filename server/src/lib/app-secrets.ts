@@ -95,16 +95,20 @@ export function loadAppSecrets(): Promise<void> {
 const hashCode = (code: string, salt: Buffer) => scryptSync(code, salt, 32, { N: 16_384, r: 8, p: 1 });
 export const MIN_CODE_LENGTH = 6;
 
-/** "open": no code anywhere (local only). "setup": hosted and no code yet: the first visitor must create one. */
-export async function accessMode(): Promise<"env" | "stored" | "open" | "setup"> {
+/**
+ * "open": no code anywhere and the request comes from this same machine (local development).
+ * "setup": no code yet and the server is reachable from outside (Cloud Run, a tunnel, another site):
+ * the first visitor must create one before anything else works.
+ */
+export async function accessMode(local = false): Promise<"env" | "stored" | "open" | "setup"> {
   if (ENV_ACCESS_CODE) return "env";
   await loadAppSecrets();
   if (stored.accessCode) return "stored";
-  return HOSTED ? "setup" : "open";
+  return HOSTED || !local ? "setup" : "open";
 }
 
-export async function checkAccessCode(given: string): Promise<boolean> {
-  const mode = await accessMode();
+export async function checkAccessCode(given: string, local = false): Promise<boolean> {
+  const mode = await accessMode(local);
   if (mode === "open") return true;
   if (mode === "setup" || !given) return false;
   if (mode === "env") return timingSafeEqual(sha(given), sha(ENV_ACCESS_CODE));
@@ -151,7 +155,7 @@ export async function setGrowwCredentials(input: { apiKey?: unknown; apiSecret?:
 
 /** What the app may know: no secret values. */
 export async function credentialsStatus() {
-  const mode = await accessMode();
+  const mode = await accessMode(true);
   return {
     groww: {
       configured: growwSource !== null,

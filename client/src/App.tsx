@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { accessCode, api, LockedError, signedInr, type Dashboard, type PdlBfConfig, type Position } from "./api";
+import { accessCode, api, LockedError, NoServerError, probeServer, serverUrl, signedInr, type Dashboard, type PdlBfConfig, type Position } from "./api";
 import { Icon, Sheet, Toast } from "./components/ui";
 import { ScannerTab } from "./tabs/ScannerTab";
 import { SignalsTab } from "./tabs/SignalsTab";
@@ -26,15 +26,22 @@ export default function App() {
   const [index, setIndex] = useState("NIFTY");
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmExit, setConfirmExit] = useState<Position | "ALL" | null>(null);
+  const [connect, setConnect] = useState(false);
   const [locked, setLocked] = useState<false | { setup: boolean; message: string }>(false);
   const inflight = useRef(false);
+  const dataRef = useRef<Dashboard | null>(null);
+  dataRef.current = data;
 
   const load = useCallback(async () => {
     if (inflight.current) return;
     inflight.current = true;
     setLoading(true);
-    try { setData(await api.dashboard()); setError(null); setLocked(false); }
-    catch (reason) { if (reason instanceof LockedError) { setLocked({ setup: reason.setup, message: reason.message }); return; } setError(reason instanceof Error ? reason.message : "Server unreachable"); }
+    try { setData(await api.dashboard()); setError(null); setLocked(false); setConnect(false); }
+    catch (reason) {
+      if (reason instanceof LockedError) { setLocked({ setup: reason.setup, message: reason.message }); return; }
+      // No server at all (first open of the hosted app): ask for its address. Once connected, a
+      // temporary outage only shows a banner over the last data.
+      if (reason instanceof NoServerError && (!serverUrl.get() || !dataRef.current)) { setConnect(true); setError(reason.message); return; } setError(reason instanceof Error ? reason.message : "Server unreachable"); }
     finally { inflight.current = false; setLoading(false); }
   }, []);
 
@@ -74,7 +81,9 @@ export default function App() {
   };
 
   const lock = () => { accessCode.clear(); setData(null); setLocked({ setup: false, message: "" }); };
-  if (locked) return <LockScreen setup={locked.setup} error={accessCode.get() || /Too many/.test(locked.message) ? locked.message : ""} onUnlock={(code) => { accessCode.set(code); void load(); }} />;
+  const changeServer = () => { setData(null); setLocked(false); setConnect(true); setError(null); };
+  if (connect) return <ConnectScreen error={error} onConnected={(url) => { serverUrl.set(url); accessCode.clear(); setConnect(false); setError(null); void load(); }} />;
+  if (locked) return <LockScreen onChangeServer={changeServer} setup={locked.setup} error={accessCode.get() || /Too many/.test(locked.message) ? locked.message : ""} onUnlock={(code) => { accessCode.set(code); void load(); }} />;
 
   const pendingSignals = data?.signals.filter((signal) => signal.state === "CONFIRMED" || signal.state === "ENTRY_PENDING").length ?? 0;
 
@@ -101,7 +110,7 @@ export default function App() {
             {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
-            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onLock={lock} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
+            {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onLock={lock} onChangeServer={changeServer} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
           </>
         )}
       </main>
@@ -135,7 +144,7 @@ export default function App() {
  * Shown when the server asks for its access code. On a newly hosted server (setup) the first visitor
  * creates the code. The code stays on this device (localStorage) and is sent as a header.
  */
-function LockScreen({ setup, error, onUnlock }: { setup: boolean; error: string; onUnlock: (code: string) => void }) {
+function LockScreen({ setup, error, onUnlock, onChangeServer }: { setup: boolean; error: string; onUnlock: (code: string) => void; onChangeServer: () => void }) {
   const [code, setCode] = useState("");
   const [confirm, setConfirm] = useState("");
   const [problem, setProblem] = useState("");
@@ -163,6 +172,34 @@ function LockScreen({ setup, error, onUnlock }: { setup: boolean; error: string;
           {setup && <input type="password" autoComplete="new-password" placeholder="Repeat the access code" value={confirm} onChange={(event) => { setConfirm(event.target.value); setProblem(""); }} aria-label="Repeat the access code" style={{ marginTop: 10 }} />}
           {message && <div className="small" style={{ color: "var(--down)", marginTop: 8 }}>{/required/.test(message) ? "That code was not accepted." : message}</div>}
           <button className="btn primary block" style={{ marginTop: 12 }} type="submit" disabled={!code.trim() || saving}>{setup ? (saving ? "Saving…" : "Create access code") : "Unlock"}</button>
+        </form>
+        {serverUrl.get() && <button className="btn sm ghost" onClick={onChangeServer}>Server: {serverUrl.get().replace(/^https?:\/\//, "")} · change</button>}
+      </main>
+    </div>
+  );
+}
+
+/** The hosted app (Firebase Hosting) talks to a trading server that runs elsewhere: its address goes here once. */
+function ConnectScreen({ error, onConnected }: { error: string | null; onConnected: (url: string) => void }) {
+  const [url, setUrl] = useState(serverUrl.get());
+  const [problem, setProblem] = useState("");
+  const [checking, setChecking] = useState(false);
+  const submit = async () => {
+    setChecking(true); setProblem("");
+    try { await probeServer(url); onConnected(url); }
+    catch (reason) { setProblem(reason instanceof Error ? reason.message : "Could not reach the server"); }
+    finally { setChecking(false); }
+  };
+  return (
+    <div className="app">
+      <main className="main lock">
+        <div className="logo" style={{ width: 56, height: 56, fontSize: 18 }}>AI+</div>
+        <h1 className="page-title">Connect to your server</h1>
+        <p className="page-sub">{serverUrl.get() ? `The trading server at ${serverUrl.get().replace(/^https?:\/\//, "")} is not answering. Check that it is running, or enter its new address.` : "Enter the address of your TradeAI+ trading server (it runs the scanner, auto-trading and exits)."}</p>
+        <form className="card" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+          <input type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} autoFocus placeholder="https://your-server.example.com" value={url} onChange={(event) => { setUrl(event.target.value); setProblem(""); }} aria-label="Server address" />
+          {(problem || (serverUrl.get() && error)) && <div className="small" style={{ color: "var(--down)", marginTop: 8 }}>{problem || error}</div>}
+          <button className="btn primary block" style={{ marginTop: 12 }} type="submit" disabled={!url.trim() || checking}>{checking ? "Checking…" : "Connect"}</button>
         </form>
       </main>
     </div>

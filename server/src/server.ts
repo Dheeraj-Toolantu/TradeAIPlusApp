@@ -55,28 +55,49 @@ const recordFailure = (request: Request) => {
 const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
+/**
+ * The app on Firebase Hosting (another origin) calls this server directly: CORS for those origins only.
+ * ALLOWED_ORIGINS (comma separated) adds or replaces them.
+ */
+const ORIGINS = new Set((process.env.ALLOWED_ORIGINS ?? "https://tradeai-pdlbf.web.app,https://tradeai-pdlbf.firebaseapp.com").split(",").map((origin) => origin.trim()).filter(Boolean));
+app.use("/api", (request, response, next) => {
+  const origin = request.get("origin");
+  if (origin && ORIGINS.has(origin)) {
+    response.set({ "Access-Control-Allow-Origin": origin, Vary: "Origin", "Access-Control-Allow-Headers": "Content-Type, X-Access-Code", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Max-Age": "600" });
+  }
+  if (request.method === "OPTIONS") return void response.sendStatus(origin && ORIGINS.has(origin) ? 204 : 403);
+  next();
+});
+
+/** A request from this same machine, addressed to localhost (a phone on the LAN, a tunnel or Hosting is not). */
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const isLocal = (request: Request) => LOOPBACK.has(request.socket.remoteAddress ?? "") && !request.get("x-forwarded-for") && !request.get("cf-connecting-ip") && !request.get("forwarded")
+  && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(String(request.get("host") ?? ""));
+
 app.use("/api", (request, response, next) => {
   // Live trading data: never cached by Firebase Hosting's CDN or the browser.
   response.set("Cache-Control", "private, no-store");
   if (request.path === "/health" || request.path === "/access") return next();
   void (async () => {
-    const mode = await accessMode();
+    const local = isLocal(request);
+    const mode = await accessMode(local);
     if (mode === "open") return next();
     if (mode === "setup") return void response.status(401).json({ error: "Create an access code first", locked: true, setup: true });
     if (blocked(request)) return void response.status(429).json({ error: "Too many wrong access codes. Try again in a few minutes.", locked: true });
-    if (await checkAccessCode(String(request.get("x-access-code") ?? ""))) return next();
+    if (await checkAccessCode(String(request.get("x-access-code") ?? ""), local)) return next();
     recordFailure(request);
     response.status(401).json({ error: "Access code required", locked: true, setup: false });
   })().catch(() => response.status(503).json({ error: "Could not check the access code (database unreachable)." }));
 });
 
 /** Public: whether this server needs a code, and first-run creation of it (only while none exists). */
-app.get("/api/access", async (_request, response) => {
-  try { response.json({ mode: await accessMode() }); } catch { response.status(503).json({ error: "Database unreachable" }); }
+app.get("/api/access", async (request, response) => {
+  try { response.json({ mode: await accessMode(isLocal(request)) }); } catch { response.status(503).json({ error: "Database unreachable" }); }
 });
 app.post("/api/access", async (request, response) => {
   try {
-    if (await accessMode() !== "setup" && await accessMode() !== "open") return void response.status(409).json({ error: "An access code already exists. Change it in Settings." });
+    const mode = await accessMode(isLocal(request));
+    if (mode !== "setup" && mode !== "open") return void response.status(409).json({ error: "An access code already exists. Change it in Settings." });
     await setAccessCode(String((request.body as { code?: unknown })?.code ?? ""));
     response.json({ ok: true });
   } catch (error) {

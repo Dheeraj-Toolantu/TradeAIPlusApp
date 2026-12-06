@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkAccessCode, configureAppSecrets, credentialsStatus, setAccessCode, setGrowwCredentials } from "../src/lib/app-secrets";
+import { accessMode, checkAccessCode, configureAppSecrets, credentialsStatus, setAccessCode, setGrowwCredentials } from "../src/lib/app-secrets";
 
 let saved: Record<string, unknown> | null = null;
 beforeEach(() => {
@@ -50,8 +50,10 @@ describe("credentials entered in Settings", () => {
     expect((await credentialsStatus()).accessCode).toMatchObject({ set: true, source: "app" });
   });
 
-  it("is open locally until a code is set", async () => {
-    expect(await checkAccessCode("")).toBe(true);
+  it("is open only to this machine until a code is set; remote callers must create one first", async () => {
+    expect(await checkAccessCode("", true)).toBe(true);
+    expect(await checkAccessCode("")).toBe(false);
+    expect(await accessMode()).toBe("setup");
     expect((await credentialsStatus()).accessCode.set).toBe(false);
   });
 });

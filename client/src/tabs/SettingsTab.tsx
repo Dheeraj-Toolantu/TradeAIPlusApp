@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, istDateTime, type Dashboard, type PdlBfConfig } from "../api";
+import { ago, istDateTime, serverUrl, type Dashboard, type PdlBfConfig } from "../api";
 import { Switch } from "../components/ui";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
@@ -10,7 +10,7 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, onChangeServer, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onLock: () => void; onChangeServer: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
@@ -57,6 +57,7 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onLock, on
       </div>
 
       <Group title="Engine">
+        <Field label="Server" hint={serverUrl.get() ? serverUrl.get().replace(/^https?:\/\//, "") : "This site"}><button className="btn sm" onClick={onChangeServer}>Change</button></Field>
         <Field label="Trading engine" hint={data.engine === "on" ? "This server scans, places and manages exits" : "Viewer of the shared database"}><span className={`chip ${data.engine === "on" ? "up" : ""}`}>{data.engine === "on" ? "ON" : "VIEWER"}</span></Field>
         <Field label="Groww market data" hint="Option chain, candles and quotes"><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not configured"}</span></Field>
         <Field label="Exit monitor" hint={data.monitor.lastError ?? `Last check ${ago(data.monitor.lastTickAt)}`}><span className={`chip ${data.monitor.running ? "up" : ""}`}>{data.monitor.running ? "Running" : "Stopped"}</span></Field>

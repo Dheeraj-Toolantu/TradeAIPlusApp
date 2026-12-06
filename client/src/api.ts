@@ -78,6 +78,38 @@ export type BacktestResult = {
   skipped: Array<{ date: string; symbol: string; reason: string }>; trades: JournalEntry[]; performance: Performance; assumptions: string[];
 };
 
+/**
+ * Where the trading server is. Empty = this same site (local dev, or a server that serves the app).
+ * On Firebase Hosting the server runs elsewhere: its address is entered once in the app (or baked in
+ * at build time with VITE_API_URL) and kept on this device.
+ */
+const SERVER_KEY = "tradeai-server";
+const normalize = (url: string) => url.trim().replace(/\/+$/, "");
+export const serverUrl = {
+  get: () => normalize(localStorage.getItem(SERVER_KEY) ?? import.meta.env.VITE_API_URL ?? ""),
+  set: (url: string) => localStorage.setItem(SERVER_KEY, normalize(url)),
+  clear: () => localStorage.removeItem(SERVER_KEY),
+};
+/** No trading server answered (e.g. the static site without a server address yet). */
+export class NoServerError extends Error { constructor(message = "Trading server not reachable") { super(message); this.name = "NoServerError"; } }
+
+/** Checks that a trading server answers at this address (used before saving it). */
+export async function probeServer(url: string): Promise<{ mode: string }> {
+  const base = normalize(url);
+  if (!/^https:\/\/[^\s/]+|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/.test(base)) throw new Error("Enter the full https:// address of the server.");
+  let response: Response;
+  try { response = await fetch(`${base}/api/access`, { cache: "no-store" }); } catch { throw new Error("No answer from that address (is the server running?)."); }
+  const body = await response.json().catch(() => null) as { mode?: string } | null;
+  if (!response.ok || !body?.mode) throw new Error("That address is not a TradeAI+ server.");
+  return { mode: body.mode };
+}
+
+async function request(path: string, init?: RequestInit) {
+  try { return await fetch(`${serverUrl.get()}${path}`, init); }
+  catch { throw new NoServerError(); }
+}
+const isJson = (response: Response) => (response.headers.get("content-type") ?? "").includes("application/json");
+
 /** The access code is kept on this device only (localStorage) and sent as a header, never in a URL. */
 const CODE_KEY = "tradeai-access-code";
 export const accessCode = {
@@ -94,7 +126,9 @@ async function lockedError(response: Response) {
 }
 
 async function call<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", "X-Access-Code": accessCode.get(), ...(init?.headers ?? {}) } });
+  const response = await request(input, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", "X-Access-Code": accessCode.get(), ...(init?.headers ?? {}) } });
+  // A static host answers /api/* with its index.html (or 404): no trading server at this address.
+  if (!isJson(response) && (response.ok || response.status === 404)) throw new NoServerError();
   if (response.status === 401 || (response.status === 429 && init?.method !== "POST")) throw await lockedError(response);
   const body = await response.json().catch(() => ({})) as T & { error?: string };
   if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
@@ -103,7 +137,7 @@ async function call<T>(input: string, init?: RequestInit): Promise<T> {
 
 /** Downloads the journal CSV (fetched with the access-code header). */
 async function downloadCsv() {
-  const response = await fetch("/api/pdl-bf/journal.csv", { cache: "no-store", headers: { "X-Access-Code": accessCode.get() } });
+  const response = await request("/api/pdl-bf/journal.csv", { cache: "no-store", headers: { "X-Access-Code": accessCode.get() } });
   if (response.status === 401) throw await lockedError(response);
   if (!response.ok) throw new Error(`CSV download failed (${response.status})`);
   const url = URL.createObjectURL(await response.blob());

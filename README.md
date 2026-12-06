@@ -80,5 +80,16 @@ firebase login
 - Locally, `GROWW_API_KEY` / `GROWW_API_SECRET` / `APP_ACCESS_CODE` in `server/.env` still work.
   Groww keys saved in the app take precedence.
 
+### Without Cloud Run
+- `./deploy-hosting.sh` publishes only the mobile app to Firebase Hosting.
+- Run the trading server anywhere else that stays on during market hours: a VM, Render, Railway, or
+  your computer with a tunnel. For example, run `npm start`, then
+  `npx cloudflared tunnel --url http://localhost:4000`.
+- The first time you open the hosted app, it asks for the server's `https://` address and keeps it on
+  the device. You can change it later in Settings → Engine → Server.
+- Or bake the address in at build time: `VITE_API_URL=https://your-server ./deploy-hosting.sh`.
+- The server accepts calls only from the Hosting origins. Add others with `ALLOWED_ORIGINS`.
+- Anyone reaching the server from outside this machine must create or enter the access code first.
+
 ### Costs
 - One always-on instance (1 vCPU, 512 MiB) costs roughly what a small VM does.
