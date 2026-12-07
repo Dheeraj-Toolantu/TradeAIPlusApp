@@ -9,6 +9,7 @@ import { getScalper } from "./lib/scalper-instance";
 import { getActiveOrdersFromFirestore } from "./lib/firestore-orders";
 import { readSafeModeState } from "./lib/safe-mode";
 import { growwConfigured, marketOpenIst } from "./groww/groww-transport";
+import { emitLive, liveViewers } from "./lib/live-bus";
 import { optionChain, optionHistory, safeMarketDataError } from "./groww/market-data";
 
 /**
@@ -54,8 +55,8 @@ export async function pdlBfDashboardPayload(options: { engineOn: boolean; scan: 
   const auto = await pdlAutoTraderStatus();
   // Keep the scanner fresh while someone is looking, even with auto-execution off (read-only),
   // in the BACKGROUND and only in market hours: the app gets the last results at once.
-  // (Not needed while auto-scan runs: it scans every index every 5 s by itself.)
-  if (options.scan && !(options.engineOn && auto.autoScan) && marketOpenIst() && growwConfigured()) {
+  // (Not needed while auto-scan runs, or while an app watches live: every index is scanned every 5 s.)
+  if (options.scan && !(options.engineOn && (auto.autoScan || liveViewers() > 0)) && marketOpenIst() && growwConfigured()) {
     for (const index of pdlBfConfigNow().underlyings) {
       if (options.engineOn && auto.enabled) continue; // the auto-trader already scans every index every minute
       if (Date.now() - (lastPdlBfScanAt(index) ?? 0) <= SCAN_EVERY_MS || scanning.has(index)) continue;
@@ -93,6 +94,7 @@ export async function pdlBfAction(body: Record<string, unknown>, options: { engi
       const ids = action === "exitAll" ? open.map((position) => position.id) : open.filter((position) => position.id === String(body.id ?? "")).map((position) => position.id);
       if (!ids.length) throw new ApiError(404, "That position is not open any more.");
       const result = await scalper.exit(String(open.find((position) => ids.includes(position.id))?.underlying ?? "NIFTY"), ids);
+      emitLive("exit");
       return { summary: result.summary };
     }
   } catch (error) {

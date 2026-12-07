@@ -13,11 +13,13 @@
     "@noble/hashes": "^2.4.0",
     "express": "^4.21.2",
     "firebase": "^12.19.0",
-    "tsx": "^4.19.2"
+    "tsx": "^4.19.2",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.2",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.7.2",
     "vitest": "^3.2.4"
   }

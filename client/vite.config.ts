@@ -12,6 +12,6 @@ export default defineConfig({
   // The Android app runs the server's engine (../server/src) on the phone: Node built-ins it imports
   // (only the Groww token file cache, switched off in the app) resolve to small browser stubs.
   resolve: { alias: { "node:fs": stub("fs"), "node:os": stub("os"), "node:path": stub("path") } },
-  server: { host: true, port: 5173, proxy: { "/api": "http://localhost:4000" }, fs: { allow: [".."] } },
+  server: { host: true, port: 5173, proxy: { "/api": { target: "http://localhost:4000", ws: true } }, fs: { allow: [".."] } },
   build: { chunkSizeWarningLimit: 1500 },
 });

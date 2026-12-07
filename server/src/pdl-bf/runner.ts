@@ -10,6 +10,7 @@ import { ensureScalperMonitor } from "./scalper-monitor";
 import { optionChain, optionHistory } from "../groww/market-data";
 import * as store from "./journal-store";
 import { OiRecorder, readOi, type OiReading } from "../strategy/pdl-bf-oi";
+import { emitLive } from "../lib/live-bus";
 
 /*
  * Ported from TradePlusAI apps/web/lib/pdl-bf/runner.ts. The strategy flow is unchanged; only the
@@ -227,6 +228,11 @@ function trackTransitions(underlying: string, setup: PdlBfSetup, ltp: number | n
  * One scan of an index (and, when `place` is set and an entry candle has begun, one placement).
  */
 export async function runPdlBf(underlying: string, options: { place: boolean } = { place: true }): Promise<RunResult> {
+  // Every finished scan (or placement) is pushed to the apps watching live.
+  try { return await runPdlBfOnce(underlying, options); } finally { emitLive(`scan:${underlying.toUpperCase()}`); }
+}
+
+async function runPdlBfOnce(underlying: string, options: { place: boolean }): Promise<RunResult> {
   underlying = underlying.toUpperCase();
   if (!PDL_BF_INDICES.has(underlying)) return { placed: false, waiting: false, error: "PDL-BF trades NIFTY, BANKNIFTY and SENSEX options.", summary: "" };
   await ensureConfig();
@@ -561,7 +567,7 @@ async function onExit(view: PositionView) {
 }
 const listenerHolder = globalThis as typeof globalThis & { __tradepulsePdlBfExitListener?: () => void };
 listenerHolder.__tradepulsePdlBfExitListener?.();
-listenerHolder.__tradepulsePdlBfExitListener = onScalperExit((view) => { void onExit(view); });
+listenerHolder.__tradepulsePdlBfExitListener = onScalperExit((view) => { void onExit(view).finally(() => emitLive("exit")); });
 
 // ---- dashboard -----------------------------------------------------------------------------------
 const DASHBOARD_READ_MS = 30_000;
@@ -615,6 +621,7 @@ export async function setPdlBfConfig(input: Record<string, unknown>) {
   state.candles.clear();
   await store.saveConfig(next, state.configHistory).catch(() => undefined);
   alert({ level: "INFO", type: "CONFIG_CHANGED", underlying: "ALL", text: `PDL-BF configuration updated` });
+  emitLive("config");
   return next;
 }
 

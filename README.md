@@ -145,6 +145,11 @@ firebase login
   phone.
 - **Auto-scan** scans every index every 5 seconds in market hours. It reuses cached Groww data and
   stays within Groww's rate limit, and it steps aside while the minute's entry pass runs.
+- **Real-time scanner (no "Scan now").** While the app is open it is subscribed live: in a browser
+  over a WebSocket to the server's `/api/live` (access code sent as the first message), on the phone
+  straight from its own engine. Every index is scanned every 5 s by itself, and the scanner, signals,
+  positions and P&L are pushed after every scan or position change. If the socket drops, the app
+  reconnects by itself and polls every 10 s meanwhile.
 - **Auto-enter** (formerly "Enable trading") places confirmed setups.
 - **Notifications:** you get one when a setup is ready and one when a trade is placed.
 - **Trading only runs while the app is open.** While trading is on, the screen stays on, because

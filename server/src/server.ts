@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from "express";
+import type { IncomingMessage } from "node:http";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,12 +9,14 @@ import { ensurePdlAutoTrader } from "./pdl-bf/auto-trader";
 import { ApiError, pdlBfAction, pdlBfDashboardPayload, pdlBfJournalCsv } from "./api";
 import { accessMode, checkAccessCode, credentialsStatus, loadAppSecrets, setAccessCode, setGrowwCredentials } from "./lib/app-secrets";
 import { growwConfigured, marketOpenIst } from "./groww/groww-transport";
+import { attachLiveSocket } from "./live-socket";
 
 /**
  * TradeAI+ PDL-BF mobile API.
  *   GET  /api/pdl-bf                 scanner, signals, open positions + P&L, performance, journal, alerts, config, auto-execute
  *   GET  /api/pdl-bf/journal.csv     the full trade journal as CSV (IST times)
  *   POST /api/pdl-bf {action}        config | scan | backtest | auto | exit | exitAll
+ *   WS   /api/live                   the same dashboard, pushed after every scan / position change (live-socket.ts)
  *
  * ENGINE=on (default): this server scans, auto-executes (when switched on) and manages exits.
  * ENGINE=off: a viewer of the same Firestore database (e.g. while the TradePlusAI web app is the engine):
@@ -34,9 +37,10 @@ void loadAppSecrets()
 
 // Wrong access codes: at most 10 per client per 10 minutes.
 const failures = new Map<string, { count: number; until: number }>();
-const clientOf = (request: Request) => String(request.get("x-forwarded-for") ?? request.ip ?? "").split(",")[0].trim();
-const blocked = (request: Request) => { const entry = failures.get(clientOf(request)); return Boolean(entry && entry.until > Date.now() && entry.count >= 10); };
-const recordFailure = (request: Request) => {
+const header = (request: IncomingMessage, name: string) => { const value = request.headers[name]; return Array.isArray(value) ? value[0] : value; };
+const clientOf = (request: IncomingMessage) => String(header(request, "x-forwarded-for") ?? (request as Partial<Request>).ip ?? request.socket.remoteAddress ?? "").split(",")[0].trim();
+const blocked = (request: IncomingMessage) => { const entry = failures.get(clientOf(request)); return Boolean(entry && entry.until > Date.now() && entry.count >= 10); };
+const recordFailure = (request: IncomingMessage) => {
   const key = clientOf(request);
   const entry = failures.get(key);
   failures.set(key, entry && entry.until > Date.now() ? { count: entry.count + 1, until: entry.until } : { count: 1, until: Date.now() + 10 * 60_000 });
@@ -62,8 +66,8 @@ app.use("/api", (request, response, next) => {
 
 /** A request from this same machine, addressed to localhost (a phone on the LAN, a tunnel or Hosting is not). */
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const isLocal = (request: Request) => LOOPBACK.has(request.socket.remoteAddress ?? "") && !request.get("x-forwarded-for") && !request.get("cf-connecting-ip") && !request.get("forwarded")
-  && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(String(request.get("host") ?? ""));
+const isLocal = (request: IncomingMessage) => LOOPBACK.has(request.socket.remoteAddress ?? "") && !header(request, "x-forwarded-for") && !header(request, "cf-connecting-ip") && !header(request, "forwarded")
+  && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(String(header(request, "host") ?? ""));
 
 app.use("/api", (request, response, next) => {
   // Live trading data: never cached by Firebase Hosting's CDN or the browser.
@@ -134,6 +138,28 @@ if (dist) {
 }
 
 const port = Number(process.env.PORT ?? 4000);
-app.listen(port, () => {
-  console.log(`TradeAI+ PDL-BF server on http://localhost:${port} (engine ${ENGINE_ON ? "on" : "off"}, Groww ${growwConfigured() ? "configured" : "NOT configured"})`);
+const server = app.listen(port, () => {
+  console.log(`TradeAI+ PDL-BF server on http://localhost:${port} (engine ${ENGINE_ON ? "on" : "off"}, Groww ${growwConfigured() ? "configured" : "NOT configured"}, live updates on /api/live)`);
+});
+
+// Real-time dashboard over WebSocket: same access code (sent as the first message) and the same origins.
+attachLiveSocket(server, {
+  // The engine's scanner feeds the pushes; a viewer server (ENGINE=off) keeps scanning on the heartbeat.
+  dashboard: async () => ({ ...await pdlBfDashboardPayload({ engineOn: ENGINE_ON, scan: true }), credentials: await credentialsStatus() }),
+  authorize: async (code, request) => {
+    const local = isLocal(request);
+    const mode = await accessMode(local);
+    if (mode === "open") return { ok: true };
+    if (mode === "setup") return { ok: false, error: "Create an access code first", setup: true };
+    if (blocked(request)) return { ok: false, error: "Too many wrong access codes. Try again in a few minutes." };
+    if (await checkAccessCode(code, local)) return { ok: true };
+    recordFailure(request);
+    return { ok: false, error: "Access code required" };
+  },
+  // Native apps and tools send no Origin; browsers must be this site itself or one of the app's origins.
+  originAllowed: (origin, request) => {
+    if (!origin) return true;
+    if (ORIGINS.has(origin)) return true;
+    try { return new URL(origin).host === String(header(request, "host") ?? ""); } catch { return false; }
+  },
 });

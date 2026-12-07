@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as auto from "../src/pdl-bf/auto-trader";
 import { setEngineGate } from "../src/lib/engine-gate";
+import { addLiveViewer } from "../src/lib/live-bus";
 
 let now = 0;
 let scans: string[] = [];
@@ -43,6 +44,18 @@ describe("auto-scan (every 5 s)", () => {
     setEngineGate(() => false);
     expect((await auto.pdlAutoScanTick()).skipped).toBe(true);
     expect(scans).toEqual([]);
+  });
+
+  it("scans by itself while an app watches live, even with the switch off", async () => {
+    start({ autoScan: false });
+    const release = addLiveViewer();
+    try {
+      expect((await auto.pdlAutoScanTick()).skipped).toBe(false);
+      expect(scans.length).toBeGreaterThan(0);
+    } finally { release(); }
+    // Nobody watching any more: back to off.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await auto.pdlAutoScanTick()).skipped).toBe(true);
   });
 
   it("steps aside for the first 20 s of each minute while auto-enter is on", async () => {
