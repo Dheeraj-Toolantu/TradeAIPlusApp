@@ -7,6 +7,7 @@ import { ensureScalperMonitor } from "../../../server/src/pdl-bf/scalper-monitor
 import { ensurePdlAutoTrader, setPdlAutoScan, setPdlAutoTrader } from "../../../server/src/pdl-bf/auto-trader";
 import { requireAllThree, tokenExpiry, validateGrowwInput } from "../../../server/src/lib/groww-credentials";
 import { ApiError, pdlBfAction, pdlBfDashboardPayload, pdlBfJournalCsv } from "../../../server/src/api";
+import { addLiveViewer, onLive, throttled } from "../../../server/src/lib/live-bus";
 import { deviceGroww, saveDeviceGroww } from "./env";
 import { nativeFetch } from "./native-http";
 import { leaseHeld, leaseStatus, startLease, takeOverLease } from "./lease";
@@ -89,3 +90,18 @@ export async function localAction(body: Record<string, unknown>): Promise<Record
 
 export const localJournalCsv = () => { start(); return pdlBfJournalCsv(); };
 export const isNativeApp = () => Capacitor.isNativePlatform();
+
+/**
+ * Real-time updates on the phone: the engine runs in this app, so its live bus is subscribed directly
+ * (no socket). While subscribed the phone counts as a live viewer: it scans every index by itself.
+ */
+export function localSubscribe(onData: (dashboard: Awaited<ReturnType<typeof localDashboard>>) => void) {
+  start();
+  const release = addLiveViewer();
+  const push = throttled(async () => { onData(await localDashboard()); });
+  const stop = onLive(() => push());
+  // Heartbeat: clocks and P&L stay fresh, and a viewer phone (no lease) still refreshes its scanner.
+  const timer = setInterval(() => push(), 10_000);
+  push();
+  return () => { clearInterval(timer); push.cancel(); stop(); release(); };
+}

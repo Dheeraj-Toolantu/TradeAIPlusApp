@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { accessCode, api, LockedError, NoServerError, probeServer, serverUrl, signedInr, type Dashboard, type PdlBfConfig, type Position } from "./api";
 import { Icon, Sheet, Toast } from "./components/ui";
 import { notifyFromDashboard, notifySetting, requestNotificationPermission } from "./notify";
+import { subscribeLive, type LiveConnection, type LiveStatus } from "./live";
 import { ScannerTab } from "./tabs/ScannerTab";
 import { SignalsTab } from "./tabs/SignalsTab";
 import { JournalTab } from "./tabs/JournalTab";
@@ -14,6 +15,7 @@ const TABS: Array<{ id: Tab; label: string; icon: JSX.Element }> = [
   { id: "journal", label: "Journal", icon: Icon.journal },
   { id: "settings", label: "Settings", icon: Icon.settings },
 ];
+/** Fallback only: while the live socket is down the app polls; while it is up, every change is pushed. */
 const POLL_MS = 10_000;
 /** Scanner is the home page: any unknown or empty hash opens it. */
 const tabFromHash = (): Tab => { const id = window.location.hash.replace(/^#\/?/, ""); return (TABS.some((tab) => tab.id === id) ? id : "scanner") as Tab; };
@@ -29,9 +31,15 @@ export default function App() {
   const [confirmExit, setConfirmExit] = useState<Position | "ALL" | null>(null);
   const [connect, setConnect] = useState(false);
   const [locked, setLocked] = useState<false | { setup: boolean; message: string }>(false);
+  const [live, setLive] = useState<LiveStatus>("connecting");
+  // Bumped after (re)connecting to a server or unlocking: the live socket reconnects with the new address / code.
+  const [liveKey, setLiveKey] = useState(0);
   const inflight = useRef(false);
   const dataRef = useRef<Dashboard | null>(null);
   dataRef.current = data;
+  const liveRef = useRef<LiveStatus>("connecting");
+  liveRef.current = live;
+  const connection = useRef<LiveConnection | null>(null);
 
   const load = useCallback(async () => {
     if (inflight.current) return;
@@ -48,11 +56,23 @@ export default function App() {
 
   useEffect(() => {
     void load();
-    const timer = setInterval(() => { if (document.visibilityState === "visible") void load(); }, POLL_MS);
+    const timer = setInterval(() => { if (document.visibilityState === "visible" && liveRef.current !== "live") void load(); }, POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void load(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [load]);
+
+  // Real-time updates: the scanner, signals, positions and P&L are pushed after every scan / change.
+  useEffect(() => {
+    if (connect || locked) return;
+    const live = subscribeLive({
+      onData: (next) => { setData(next); notifyFromDashboard(next); setError(null); },
+      onStatus: setLive,
+      onLocked: (setup, message) => setLocked({ setup, message }),
+    });
+    connection.current = live;
+    return () => { live.close(); connection.current = null; setLive("connecting"); };
+  }, [connect, Boolean(locked), liveKey]);
 
   useEffect(() => {
     const onHash = () => setTab(tabFromHash());
@@ -66,14 +86,13 @@ export default function App() {
 
   const run = async (key: string, work: () => Promise<string | undefined>) => {
     setBusy(key);
-    try { const message = await work(); if (message) notify(message); await load(); return true; }
+    try { const message = await work(); if (message) notify(message); connection.current?.refresh(); await load(); return true; }
     catch (reason) { if (reason instanceof LockedError) setLocked({ setup: reason.setup, message: reason.message }); else notify(reason instanceof Error ? reason.message : "Request failed", true); return false; }
     finally { setBusy(null); }
   };
 
   const onAuto = (enabled: boolean) => void run("auto", async () => { await api.action("auto", { enabled }); if (enabled && notifySetting.get()) void requestNotificationPermission(); return enabled ? "Auto-enter on: confirmed setups will be placed" : "Auto-enter off"; });
-  const onAutoScan = (enabled: boolean) => void run("autoScan", async () => { await api.action("autoScan", { enabled }); return enabled ? "Auto-scan on (every 5 s in market hours)" : "Auto-scan off"; });
-  const onScan = async (underlying: string) => { await run(`scan:${underlying}`, async () => (await api.action("scan", { underlying })).summary || "Scan complete"); };
+  const onAutoScan = (enabled: boolean) => void run("autoScan", async () => { await api.action("autoScan", { enabled }); return enabled ? "Auto-scan on: scanning every 5 s in market hours, app open or not" : "Auto-scan off: the scanner still updates live while the app is open"; });
   const onCredentials = (payload: Record<string, unknown>) => run("credentials", async () => (await api.action("credentials", payload)).summary);
   const onAccessCode = (code: string) => run("accessCode", async () => { const result = await api.action("accessCode", { code }); accessCode.set(code); return result.summary; });
   const onTakeOver = () => void run("takeOver", async () => (await api.action("takeOver")).summary);
@@ -85,8 +104,8 @@ export default function App() {
 
   const lock = () => { accessCode.clear(); setData(null); setLocked({ setup: false, message: "" }); };
   const changeServer = () => { setData(null); setLocked(false); setConnect(true); setError(null); };
-  if (connect) return <ConnectScreen error={error} onConnected={(url) => { serverUrl.set(url); accessCode.clear(); setConnect(false); setError(null); void load(); }} />;
-  if (locked) return <LockScreen onChangeServer={changeServer} setup={locked.setup} error={accessCode.get() || /Too many/.test(locked.message) ? locked.message : ""} onUnlock={(code) => { accessCode.set(code); void load(); }} />;
+  if (connect) return <ConnectScreen error={error} onConnected={(url) => { serverUrl.set(url); accessCode.clear(); setConnect(false); setError(null); setLiveKey((key) => key + 1); void load(); }} />;
+  if (locked) return <LockScreen onChangeServer={changeServer} setup={locked.setup} error={accessCode.get() || /Too many/.test(locked.message) ? locked.message : ""} onUnlock={(code) => { accessCode.set(code); setLiveKey((key) => key + 1); void load(); }} />;
 
   const pendingSignals = data?.signals.filter((signal) => signal.state === "CONFIRMED" || signal.state === "ENTRY_PENDING").length ?? 0;
 
@@ -110,7 +129,7 @@ export default function App() {
           error ? null : <><div className="skeleton" style={{ height: 170 }} /><div className="skeleton" /><div className="skeleton" /></>
         ) : (
           <>
-            {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onAutoScan={onAutoScan} onExit={setConfirmExit} onScan={onScan} busy={busy} />}
+            {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onAutoScan={onAutoScan} onExit={setConfirmExit} live={live} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
             {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onAutoScan={onAutoScan} onLock={lock} onChangeServer={changeServer} onTakeOver={onTakeOver} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}

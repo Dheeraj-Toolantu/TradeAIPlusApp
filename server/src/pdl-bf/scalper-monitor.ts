@@ -2,6 +2,7 @@ import { engineAllowed } from "../lib/engine-gate";
 import type { ScalperBar, ScalperContract } from "../paper/smart-scalper";
 import { getScalper } from "../lib/scalper-instance";
 import { optionQuote } from "../groww/market-data";
+import { emitLive } from "../lib/live-bus";
 
 /**
  * Server-side exit monitor for the paper Smart Scalper, ported from TradePlusAI
@@ -56,6 +57,8 @@ export async function scalperMonitorTick(deps: MonitorDeps = state.deps ?? defau
     }
     state.exits += exits;
     state.lastError = null;
+    // Open positions were re-marked (P&L) or exited: push them to the apps watching live.
+    if (book.length) emitLive(exits ? "exit" : "positions");
     return { skipped: false as const, underlyings: book.length, exits };
   } catch (error) {
     state.lastError = error instanceof Error ? error.message : String(error);
