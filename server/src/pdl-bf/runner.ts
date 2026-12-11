@@ -7,7 +7,8 @@ import { onScalperExit, valueOption, type PositionView, type ScalperContract, ty
 import { readSafeModeState } from "../lib/safe-mode";
 import { getScalper } from "../lib/scalper-instance";
 import { ensureScalperMonitor } from "./scalper-monitor";
-import { optionChain, optionHistory } from "../groww/market-data";
+import { indexFutureHistory, optionChain, optionHistory } from "../groww/market-data";
+import { premiumSetupReading, type BbReading } from "../strategy/bb-reversal";
 import * as store from "./journal-store";
 import { OiRecorder, readOi, type OiReading } from "../strategy/pdl-bf-oi";
 import { emitLive } from "../lib/live-bus";
@@ -43,6 +44,8 @@ export type PdlBfDeps = {
   now(): number;
   safety(): { blocked: string | null };
   availableFunds(): number;
+  /** The index (near-month future) candles for the Bollinger filter; defaults to Groww. */
+  indexCandles?(underlying: string, timeframeMinutes: number): Promise<PdlBfCandle[]>;
 };
 
 export type PdlBfAlert = { at: string; level: "INFO" | "WARN" | "HIGH"; type: string; underlying: string; symbol?: string; optionType?: string; strike?: number; expiry?: string; pdl?: number; price?: number | null; state?: PdlBfState | string; text: string };
@@ -63,6 +66,8 @@ export type ConfirmedSignal = {
   entryReference: number | null; stopLoss: number | null; target: number | null; riskReward: number; validation: string; state: PdlBfState;
   /** Open-interest reading from the breakdown to the confirmation (null when OI confirmation is off). */
   oi: OiReading | null;
+  /** Index Bollinger reading from the breakdown to the confirmation (null when the Bollinger filter is off). */
+  bollinger?: BbReading | null;
 };
 export type RunResult = { placed: boolean; waiting: boolean; blockedByOpenTrade?: boolean; error?: string; summary: string; position?: PositionView; reasons?: string[] };
 
@@ -80,6 +85,8 @@ type State = {
   counters: { breakdowns: Set<string>; confirmed: Set<string> };
   /** Today's OI history per contract (from the option chain) and the OI reading per confirmed setup. */
   oi: OiRecorder; oiReadings: Map<string, { reading: OiReading; final: boolean }>;
+  /** The index Bollinger reading per confirmed setup (bbReversal.premiumFilter). */
+  bbReadings: Map<string, { reading: BbReading | null; final: boolean }>;
 };
 
 const holder = globalThis as typeof globalThis & { __tradepulsePdlBf?: State };
@@ -87,12 +94,13 @@ const fresh = (): State => ({
   deps: null, origin: "", config: pdlBfConfig(), configLoaded: false, configHistory: [], date: "", levels: new Map(), candles: new Map(), setups: new Map(), setups1m: new Map(), strikeNotes: new Map(), info: new Map(),
   scanner: new Map(), signals: new Map(), validation: new Map(), placed: new Map(), journalLoaded: false, journalCache: new Map(), alerts: [], lastStates: new Map(),
   dataHealthy: new Map(), lastScanAt: new Map(), counters: { breakdowns: new Set(), confirmed: new Set() },
-  oi: new OiRecorder(), oiReadings: new Map(),
+  oi: new OiRecorder(), oiReadings: new Map(), bbReadings: new Map(),
 });
 const state = (holder.__tradepulsePdlBf ??= fresh());
 // A state object from before OI existed (hot reload) gets the new fields.
 state.oi ??= new OiRecorder();
 state.oiReadings ??= new Map();
+state.bbReadings ??= new Map();
 const PDL_BF_INDICES = new Set(["NIFTY", "BANKNIFTY", "SENSEX"]);
 const ACTIVE: PdlBfState[] = ["BREAKDOWN_DETECTED", "WAITING_FOR_RECOVERY", "CONFIRMED", "ENTRY_PENDING", "POSITION_OPEN"];
 /** The scanner shows one row per contract: its most advanced setup across both levels. */
@@ -168,7 +176,7 @@ function rollDay(now: number) {
   state.date = today;
   state.levels.clear(); state.candles.clear(); state.setups.clear(); state.setups1m.clear(); state.strikeNotes.clear(); state.scanner.clear(); state.signals.clear(); state.validation.clear();
   state.lastStates.clear(); state.counters = { breakdowns: new Set(), confirmed: new Set() };
-  state.oi.clear(); state.oiReadings.clear();
+  state.oi.clear(); state.oiReadings.clear(); state.bbReadings.clear();
   for (const [setupId, placed] of state.placed) if (!setupId.includes(`:${today}:`)) state.placed.delete(setupId);
 }
 
@@ -209,7 +217,8 @@ function trackTransitions(underlying: string, setup: PdlBfSetup, ltp: number | n
   if (setup.confirmation && !state.counters.confirmed.has(key)) {
     state.counters.confirmed.add(key);
     const oi = state.oiReadings.get(key)?.reading;
-    alert({ ...base, level: "INFO", type: "CONFIRMED", state: "CONFIRMED", price: setup.confirmation.close, text: `Breakdown failure confirmed: ${c.symbol} ${istTimeLabel(setup.confirmation.time)} candle closed ₹${setup.confirmation.close} > ${name} ₹${setup.reference.level}. SL ₹${setup.stopLoss}; entry on the next candle, target 1:${setup.reference.riskReward}.${oi ? ` OI: ${oi.label} (${oi.verdict.toLowerCase().replace("_", " ")}).` : ""}` });
+    const bb = state.bbReadings.get(key)?.reading;
+    alert({ ...base, level: "INFO", type: "CONFIRMED", state: "CONFIRMED", price: setup.confirmation.close, text: `Breakdown failure confirmed: ${c.symbol} ${istTimeLabel(setup.confirmation.time)} candle closed ₹${setup.confirmation.close} > ${name} ₹${setup.reference.level}. SL ₹${setup.stopLoss}; entry on the next candle, target 1:${setup.reference.riskReward}.${oi ? ` OI: ${oi.label} (${oi.verdict.toLowerCase().replace("_", " ")}).` : ""}${bb ? ` ${bb.label}.` : ""}` });
   }
   if (setup.state === "INVALIDATED" || setup.state === "EXPIRED") alert({ ...base, level: "WARN", type: setup.state, text: `${c.symbol} setup ${setup.state.toLowerCase()}: ${setup.invalidationReason ?? setup.events.at(-1)?.text ?? ""}` });
   if (setup.breakdownTime !== null) {
@@ -309,6 +318,7 @@ async function runPdlBfOnce(underlying: string, options: { place: boolean }): Pr
       for (const item of setups) updateOiReading(item, row, rows, candles, config.timeframeMinutes, now);
       for (const item of setups1m) updateOiReading(item, row, rows, minute, 1, now);
     }
+    if (config.bbReversal.premiumFilter !== "OFF") for (const item of [...setups, ...setups1m]) await updateBbReading(underlying, item, now);
     for (const item of [...setups, ...setups1m]) trackTransitions(underlying, item, row.premium || null);
     for (const item of [...setups, ...setups1m]) if (item.confirmation) state.signals.set(item.setupId, signalOf(underlying, item));
     const near = setup.state === "SCANNING" && row.premium > 0 && row.premium <= levels.previousDayLow * 1.02;
@@ -400,6 +410,14 @@ async function runPdlBfOnce(underlying: string, options: { place: boolean }): Pr
       noteValidation(underlying, setup, `Entry skipped: ${why}`);
       continue;
     }
+    const bbMode = config.bbReversal.premiumFilter;
+    const bb = state.bbReadings.get(setup.setupId)?.reading ?? null;
+    if (bbMode === "REQUIRED" && bb?.verdict !== "SUPPORTS") {
+      const why = `BOLLINGER_NOT_CONFIRMED: ${bb ? bb.label : "no index Bollinger reading"}`;
+      reasons.push(`${row.symbol} ${tradeName}: ${why}`);
+      noteValidation(underlying, setup, `Entry skipped: ${why}`);
+      continue;
+    }
     const decision = validateEntry(setup, candidate.quote, now, config, { tradesToday, realizedToday: stats.realized, availableFunds: deps().availableFunds() }, oneMinute ? { lots: config.trade2Lots, pointTarget: scale.t2Points } : { lots: config.trade1Lots });
     if (!decision.ok) {
       reasons.push(`${row.symbol} ${tradeName}: ${decision.reason}`);
@@ -451,10 +469,11 @@ async function runPdlBfOnce(underlying: string, options: { place: boolean }): Pr
       ...journalEntryOnFill(setup, {
         tradeId: position.id, entryTime: Date.parse(position.openedAt) || now, entryPrice: position.entry, quantity: position.quantity, lots: Math.round(position.quantity / lot),
         stopLoss: position.stop ?? plan.stopLoss, target: position.target ?? plan.target, entryReference: plan.entryReference, mode: "PAPER",
-        notes: `${tradeName}; ${name} setup; ${exits}; ${state.strikeNotes.get(underlying)?.split(" | ").find((item) => item.startsWith(row.symbol)) ?? `strike locked to the open ${underlying} trade`}; entry gap ${plan.entryGapPct}%; volume ${row.volume}; OI ${row.openInterest}${oi ? `; OI reading (${oiMode.toLowerCase()}): ${oi.label}` : ""}`,
+        notes: `${tradeName}; ${name} setup; ${exits}; ${state.strikeNotes.get(underlying)?.split(" | ").find((item) => item.startsWith(row.symbol)) ?? `strike locked to the open ${underlying} trade`}; entry gap ${plan.entryGapPct}%; volume ${row.volume}; OI ${row.openInterest}${oi ? `; OI reading (${oiMode.toLowerCase()}): ${oi.label}` : ""}${bb ? `; ${bb.label} (${bbMode.toLowerCase()})` : ""}`,
       }, now),
       tradeType: kind,
       ...(oi ? { oiMode, oiVerdict: oi.verdict, oiPattern: oi.pattern, oiChangePct: oi.oiChangePct, oppositeOiChangePct: oi.opposite?.oiChangePct ?? null, oiIvSpike: oi.ivSpike, oiLabel: oi.label } : {}),
+      ...(bbMode !== "OFF" ? { bbMode, bbVerdict: bb?.verdict ?? "NO_DATA", bbScore: bb?.score ?? null, bbLabel: bb?.label ?? "no index Bollinger reading" } : {}),
     };
     state.journalCache.set(entry.tradeId, entry);
     state.placed.set(setup.setupId, { symbol: row.symbol, tradeId: position.id, status: { state: "POSITION_OPEN" } });
@@ -509,7 +528,35 @@ function signalOf(underlying: string, setup: PdlBfSetup): ConfirmedSignal {
     validation: state.validation.get(setup.setupId) ?? previous?.validation ?? (setup.state === "ENTRY_PENDING" ? "Validating" : setup.state === "EXPIRED" ? setup.invalidationReason ?? "Expired" : "Awaiting entry candle"),
     state: setup.state,
     oi: state.oiReadings.get(setup.setupId)?.reading ?? null,
+    bollinger: state.bbReadings.get(setup.setupId)?.reading ?? null,
   };
+}
+
+/** Index candles (5-minute, the near-month future), re-read only after a new candle has completed. */
+async function indexCandlesFor(underlying: string, now: number) {
+  const interval = 5 * 60_000;
+  const lastCompletedStart = Math.floor((now + 330 * 60_000) / interval) * interval - 330 * 60_000 - interval;
+  const key = `INDEX:${underlying}`;
+  const cached = state.candles.get(key);
+  if (cached && cached.bucket >= lastCompletedStart) return cached.candles;
+  const load = deps().indexCandles ?? (async (index: string, minutes: number) => (await indexFutureHistory(index, `${minutes}m`, 7)).candles);
+  const candles = normaliseCandles(await load(underlying, 5).catch(() => [] as PdlBfCandle[]));
+  if (candles.length) state.candles.set(key, { bucket: candles.some((candle) => candle.time >= lastCompletedStart) ? lastCompletedStart : -Infinity, candles });
+  return candles.length ? candles : cached?.candles ?? [];
+}
+
+/**
+ * The index Bollinger reading of a confirmed premium setup (bbReversal.premiumFilter): a CE premium's
+ * false breakdown read against the index lower band, a PE premium's against the upper band. Fixed once
+ * the index candle covering the confirmation has completed.
+ */
+async function updateBbReading(underlying: string, setup: PdlBfSetup, now: number) {
+  if (!setup.confirmation || setup.breakdownTime === null) return;
+  if (state.bbReadings.get(setup.setupId)?.final) return;
+  const confirmedAt = setup.confirmation.completedAt;
+  const candles = await indexCandlesFor(underlying, now);
+  const reading = premiumSetupReading({ candles, optionType: setup.contract.optionType, breakdownTime: setup.breakdownTime, confirmedAt, config: state.config.bbReversal });
+  state.bbReadings.set(setup.setupId, { reading, final: Boolean(reading && reading.verdict !== "NO_DATA") || now > confirmedAt + 5 * 60_000 });
 }
 
 /**
@@ -615,7 +662,10 @@ export async function pdlBfJournalRows() {
 
 export async function setPdlBfConfig(input: Record<string, unknown>) {
   await ensureConfig();
-  const next = pdlBfConfig({ ...state.config, ...input } as Record<string, unknown>);
+  // The Bollinger block merges field by field (a partial update keeps the other settings and modes).
+  const bb = input.bbReversal && typeof input.bbReversal === "object" ? input.bbReversal as Record<string, unknown> : null;
+  const merged = bb ? { ...input, bbReversal: { ...state.config.bbReversal, ...bb, modes: { ...state.config.bbReversal.modes, ...(bb.modes && typeof bb.modes === "object" ? bb.modes as object : {}) } } } : input;
+  const next = pdlBfConfig({ ...state.config, ...merged } as Record<string, unknown>);
   state.configHistory = [{ at: new Date(deps().now()).toISOString(), config: state.config }, ...state.configHistory].slice(0, 20);
   state.config = next;
   state.candles.clear();
@@ -626,6 +676,15 @@ export async function setPdlBfConfig(input: Record<string, unknown>) {
 }
 
 export function pdlBfConfigNow() { return state.config; }
+/** The saved config, loaded once (for the Bollinger reversal runner). */
+export async function loadPdlBfConfig() { await ensureConfig(); return state.config; }
+/** An alert in the PDL-BF feed (the Bollinger reversal runner shares it). */
+export function pdlBfAlert(input: Omit<PdlBfAlert, "at">) { return alert(input); }
+/** A trade placed by another PDL-BF runner (Bollinger reversal): its journal row, so the exit is journaled here. */
+export function registerPdlBfTrade(entry: PdlBfJournalEntry) {
+  state.journalCache.set(entry.tradeId, entry);
+  state.placed.set(entry.setupId, { symbol: entry.symbol, tradeId: entry.tradeId, status: { state: "POSITION_OPEN" } });
+}
 export function lastPdlBfScanAt(underlying: string) { return state.lastScanAt.get(underlying.toUpperCase()) ?? null; }
 
 export function configurePdlBfRunner(input: { origin?: string; deps?: PdlBfDeps }) {

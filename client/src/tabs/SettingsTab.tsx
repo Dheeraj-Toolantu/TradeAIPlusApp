@@ -1,10 +1,20 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, api, istDateTime, nativeApp, serverUrl, type Dashboard, type OiMode, type PdlBfConfig } from "../api";
+import { ago, api, istDateTime, nativeApp, serverUrl, type BbModule, type BbReversalConfig, type Dashboard, type OiMode, type PdlBfConfig } from "../api";
 import { Icon, Switch } from "../components/ui";
 import { notificationsSupported, notifySetting, requestNotificationPermission } from "../notify";
 import { extractGrowwFields, extractToken, pasteText, readTextFromImage, textScanSupported, valueFromText } from "../scan";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
+type BbNumKey = { [K in keyof BbReversalConfig]: BbReversalConfig[K] extends number ? K : never }[keyof BbReversalConfig];
+const BB_OTHER_MODULES: Array<[BbModule, string, string]> = [
+  ["rsi", "RSI divergence", "Lower price low with a higher RSI low (CE); mirrored for PE"],
+  ["vwap", "VWAP", "Confirmation close back above session VWAP (CE) / below it (PE)"],
+  ["ema", "EMA 9 / 21", "Confirmation close above EMA 9 (CE) / below it (PE)"],
+  ["adx", "ADX / DI", "The opposing directional pressure eased from the sweep to the confirmation"],
+  ["volume", "Volume", "Confirmation volume ≥ the 20-candle mean (future volume)"],
+  ["candle", "Candle rejection", "A rejection wick with the close in the favourable part of the candle"],
+  ["relativeStrength", "CE/PE relative strength", "ATM CE premium up and PE down over the recovery (CE); mirrored for PE"],
+];
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const toMinutes = (value: string) => { const [h, m] = value.split(":").map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN; };
 
@@ -35,6 +45,19 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan
     <Field label={label} hint={hint}><Switch on={draft[key]} label={label} onChange={(next) => set(key, next as never)} /></Field>
   );
   const toggleList = <T extends string>(list: T[], item: T) => (list.includes(item) ? list.filter((value) => value !== item) : [...list, item]);
+  // The Bollinger reversal block (older servers do not send it: the section is hidden).
+  const bb = draft.bbReversal;
+  const setBb = (patch: Partial<BbReversalConfig>) => set("bbReversal", { ...bb, ...patch });
+  const modeSelect = (value: OiMode, onChange: (next: OiMode) => void, label: string) => (
+    <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value as OiMode)}>
+      <option value="OFF">Off</option><option value="ADVISORY">Advisory</option><option value="REQUIRED">Required</option>
+    </select>
+  );
+  const bbNumber = (key: BbNumKey, label: string, hint?: string, step = 1) => (
+    <Field label={label} hint={hint}>
+      <input type="number" inputMode="decimal" step={step} value={Number.isFinite(bb[key]) ? bb[key] : ""} onChange={(event) => setBb({ [key]: Number(event.target.value) } as Partial<BbReversalConfig>)} />
+    </Field>
+  );
 
   return (
     <>
@@ -120,6 +143,45 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan
           From the breakdown to the confirmation close: price up with OI down = short covering (trapped sellers buying back, strongest); OI up = long buildup; OI up in the dip and still up = writers still adding (against). The opposite option at the same strike should see writers adding while its price falls; if both premiums rise it is an IV spike (against). Journal → Performance shows the win rate by OI reading.
         </div>
       </Group>
+
+      {bb && (
+        <Group title="Bollinger reversal (index PDL / PDH)">
+          <Field label="Strategy" hint="Index PDL false breakdown (buys CE) / PDH failed rally (buys PE) on the NIFTY future's 5-minute candles; entry when the index breaks the confirmation candle's high / low">
+            <Switch on={bb.enabled} label="Bollinger reversal strategy" onChange={(next) => setBb({ enabled: next })} />
+          </Field>
+          <Field label="Bollinger Bands" hint="Off: bands not used. Advisory: R1-R4 recorded, never block. Required: enter only when the bands support the setup (R1 re-entry or R3 divergence, no strong band walk)">
+            {modeSelect(bb.modes.bollinger, (next) => setBb({ modes: { ...bb.modes, bollinger: next } }), "Bollinger Bands mode")}
+          </Field>
+          <Field label="Bollinger filter on PDL-BF" hint="The same index band reading on the premium PDL-BF setups above (CE: lower band, PE: upper band)">
+            {modeSelect(bb.premiumFilter, (next) => setBb({ premiumFilter: next }), "Bollinger filter on PDL-BF setups")}
+          </Field>
+          <Field label="Sides" hint="CE = PDL sweep and reclaim; PE = PDH sweep and rejection">
+            <div className="filters" style={{ margin: 0 }}>
+              {(["CE", "PE"] as const).map((side) => <button key={side} type="button" className={`filter ${bb.sides.includes(side) ? "active" : ""}`} onClick={() => { const next = toggleList(bb.sides, side); if (next.length) setBb({ sides: next }); }}>{side}</button>)}
+            </div>
+          </Field>
+          <Field label="Indices">
+            <div className="filters" style={{ margin: 0 }}>
+              {INDICES.map((index) => <button key={index} type="button" className={`filter ${bb.underlyings.includes(index) ? "active" : ""}`} onClick={() => { const next = toggleList(bb.underlyings, index); if (next.length) setBb({ underlyings: next }); }}>{index === "BANKNIFTY" ? "BANK NIFTY" : index}</button>)}
+            </div>
+          </Field>
+          {BB_OTHER_MODULES.map(([key, label, hint]) => (
+            <Field key={key} label={label} hint={hint}>{modeSelect(bb.modes[key], (next) => setBb({ modes: { ...bb.modes, [key]: next } }), label)}</Field>
+          ))}
+          {bbNumber("period", "BB period", "SMA of close, population SD")}
+          {bbNumber("stdDev", "BB deviations", undefined, 0.1)}
+          {bbNumber("reclaimWithinBars", "Reclaim within (bars)", "The close back across the level must come within this many 5-minute bars of the sweep; 0 = any time today")}
+          {bbNumber("triggerExpiryBars", "Trigger expiry (bars)", "Cancel when the confirmation high / low is not broken within this many 5-minute bars")}
+          {bbNumber("stopBufferPoints", "Index stop buffer (pts)", "Index stop = sweep low − buffer (CE) / sweep high + buffer (PE)", 0.5)}
+          {bbNumber("maxPremiumLossPct", "Hard premium stop (%)", "The premium stop (index stop × |delta|) is never wider than this share of the entry premium")}
+          {bbNumber("riskReward", "Target (R multiple)", "Premium target = entry + R × (entry − stop)", 0.1)}
+          {bbNumber("lots", "Lots")}
+          {bbNumber("minScore", "Min score (0 = off)", "Optional gate on the 100-point research score", 5)}
+          <div className="small muted" style={{ padding: "10px 16px" }}>
+            R1 band re-entry: a close beyond the band between the sweep and the confirmation, the confirmation back inside. R2 band walk: {bb.bandWalkCount}+ of {bb.bandWalkWindow} closes outside the band; strong (against) with bandwidth +{bb.bbwExpansionPct}% or a rising opposing ADX. R3: %B divergence at the sweep. R4: squeeze before the break (context). R5: room to target is shown on the order. Shares the daily trade cap, loss limit and entry window with PDL-BF; one PDL-BF trade per index at a time. Start with Advisory and compare Journal → Performance → By Bollinger before setting Required.
+          </div>
+        </Group>
+      )}
 
       <Group title="Trades & indices">
         <Field label="Indices"><div className="multi">{INDICES.map((item) => <button key={item} className={draft.underlyings.includes(item) ? "on" : ""} onClick={() => { const next = toggleList(draft.underlyings, item); if (next.length) set("underlyings", next); }}>{item === "BANKNIFTY" ? "BANK" : item}</button>)}</div></Field>

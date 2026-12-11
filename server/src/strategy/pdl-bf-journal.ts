@@ -14,6 +14,14 @@ export type PdlBfJournalEntry = {
   oppositeOiChangePct?: number | null;
   oiIvSpike?: boolean;
   oiLabel?: string;
+  /**
+   * Bollinger reading: for a premium setup, the index filter (bbReversal.premiumFilter); for a BB_PDL / BB_PDH
+   * trade (the index Bollinger reversal strategy), the reading at its confirmation candle.
+   */
+  bbMode?: "OFF" | "ADVISORY" | "REQUIRED";
+  bbVerdict?: "SUPPORTS" | "NEUTRAL" | "AGAINST" | "NO_DATA";
+  bbScore?: number | null;
+  bbLabel?: string;
   tradeId: string;
   setupId: string;
   strategy: "PDL_BF";
@@ -33,7 +41,7 @@ export type PdlBfJournalEntry = {
   previousDayLow: number;
   previousDayClose: number;
   /** The level the setup traded around: PDL (previous day low) or P4HL (previous 4H candle low). Older rows lack it (= PDL). */
-  levelKind?: "PDL" | "P4HL";
+  levelKind?: "PDL" | "P4HL" | "BB_PDL" | "BB_PDH";
   referenceLevel?: number;
   referenceSource?: string;
   /** Breakdown. */
@@ -202,6 +210,7 @@ export type PdlBfPerformance = {
   byTrade: Record<string, GroupStats>;
   byOi: Record<string, GroupStats>;
   byOiPattern: Record<string, GroupStats>;
+  byBollinger: Record<string, GroupStats>;
 };
 
 const premiumBucket = (price: number) => (price < 50 ? "<50" : price < 100 ? "50-100" : price < 200 ? "100-200" : price < 400 ? "200-400" : "400+");
@@ -261,6 +270,8 @@ export function performanceStats(entries: PdlBfJournalEntry[]): PdlBfPerformance
     // Win rate by OI reading: the advisory period's evidence for (or against) requiring OI.
     byOi: group((entry) => entry.oiVerdict ?? "NOT_RECORDED"),
     byOiPattern: group((entry) => entry.oiPattern ?? "NOT_RECORDED"),
+    // Win rate by Bollinger verdict: the advisory period's evidence for (or against) requiring the bands.
+    byBollinger: group((entry) => entry.bbVerdict ?? "NOT_RECORDED"),
   };
 }
 
@@ -274,6 +285,7 @@ export const JOURNAL_COLUMNS: Array<keyof PdlBfJournalEntry> = [
   "exitTime", "exitPrice", "exitReason", "outcome", "highestPremium", "lowestPremium", "holdingMinutes",
   "grossPnl", "charges", "netPnl", "rMultiple", "status", "mode", "tradeType",
   "oiMode", "oiVerdict", "oiPattern", "oiChangePct", "oppositeOiChangePct", "oiIvSpike", "oiLabel",
+  "bbMode", "bbVerdict", "bbScore", "bbLabel",
   "tradeId", "setupId", "notes",
 ];
 

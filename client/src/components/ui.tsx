@@ -37,10 +37,20 @@ export function StateChip({ state }: { state: SetupState }) {
 export function TypeChip({ type }: { type: "CE" | "PE" }) {
   return <span className={`chip ${type === "CE" ? "ce" : "pe"}`}>{type}</span>;
 }
-export function LevelChip({ kind, rr }: { kind: "PDL" | "P4HL" | null | undefined; rr?: number }) {
+const LEVEL_LABEL: Record<string, string> = { PDL: "PDL", P4HL: "4H low", BB_PDL: "BB · PDL", BB_PDH: "BB · PDH", PDH: "PDH" };
+export function LevelChip({ kind, rr }: { kind: "PDL" | "P4HL" | "BB_PDL" | "BB_PDH" | "PDH" | null | undefined; rr?: number }) {
   if (!kind) return null;
-  return <span className={`chip ${kind === "PDL" ? "accent" : "violet"}`}>{kind === "PDL" ? "PDL" : "4H low"}{rr ? ` · 1:${rr}` : ""}</span>;
+  return <span className={`chip ${kind === "PDL" ? "accent" : kind.startsWith("BB") || kind === "PDH" ? "warn" : "violet"}`}>{LEVEL_LABEL[kind] ?? kind}{rr ? ` · 1:${rr}` : ""}</span>;
 }
+
+/** Bollinger verdict: supports / neutral / against / no data. */
+const BB_META: Record<string, { label: string; tone: string }> = { SUPPORTS: { label: "BB supports", tone: "up" }, NEUTRAL: { label: "BB neutral", tone: "" }, AGAINST: { label: "BB against", tone: "down" }, NO_DATA: { label: "BB no data", tone: "" } };
+export function BbChip({ verdict }: { verdict: string | null | undefined }) {
+  if (!verdict) return null;
+  const meta = BB_META[verdict] ?? { label: `BB ${verdict.toLowerCase()}`, tone: "" };
+  return <span className={`chip ${meta.tone}`}>{meta.label}</span>;
+}
+export const bbVerdictLabel = (verdict: string) => (verdict === "NOT_RECORDED" ? "Not recorded" : BB_META[verdict]?.label.replace("BB ", "") ?? verdict);
 
 const OI_META: Record<string, { label: string; tone: string }> = {
   SUPPORTS: { label: "OI supports", tone: "up" }, NEUTRAL: { label: "OI neutral", tone: "info" }, AGAINST: { label: "OI against", tone: "down" }, NO_DATA: { label: "OI n/a", tone: "" },

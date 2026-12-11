@@ -5,6 +5,7 @@ import { journalCsv, type PdlBfJournalEntry } from "./strategy/pdl-bf-journal";
 import { lastPdlBfScanAt, pdlBfConfigNow, pdlBfDashboard, pdlBfJournalRows, runPdlBf, setPdlBfConfig } from "./pdl-bf/runner";
 import { scalperMonitorStatus } from "./pdl-bf/scalper-monitor";
 import { pdlAutoTraderStatus, setPdlAutoScan, setPdlAutoTrader } from "./pdl-bf/auto-trader";
+import { bbDashboard, lastBbScanAt, runPdlBb } from "./pdl-bf/bb-runner";
 import { getScalper } from "./lib/scalper-instance";
 import { getActiveOrdersFromFirestore } from "./lib/firestore-orders";
 import { readSafeModeState } from "./lib/safe-mode";
@@ -63,12 +64,19 @@ export async function pdlBfDashboardPayload(options: { engineOn: boolean; scan: 
       scanning.add(index);
       void runPdlBf(index, { place: false }).catch(() => null).finally(() => scanning.delete(index));
     }
+    const bb = pdlBfConfigNow().bbReversal;
+    if (bb.enabled && !(options.engineOn && auto.enabled)) for (const index of bb.underlyings) {
+      const key = `BB:${index}`;
+      if (Date.now() - (lastBbScanAt(index) ?? 0) <= SCAN_EVERY_MS || scanning.has(key)) continue;
+      scanning.add(key);
+      void runPdlBb(index, { place: false }).catch(() => null).finally(() => scanning.delete(key));
+    }
   }
   const dashboard = await pdlBfDashboard();
   const positions = options.engineOn ? dashboard.positions : await viewerPositions();
   const safety = readSafeModeState();
   return {
-    ...dashboard, positions, autoTrader: auto, book: dayBook(dashboard.journal, positions as Array<{ pnl: number }>),
+    ...dashboard, positions, autoTrader: auto, bollinger: await bbDashboard(), book: dayBook(dashboard.journal, positions as Array<{ pnl: number }>),
     engine: options.engineOn ? "on" as const : "off" as const, groww: growwConfigured(), marketOpen: marketOpenIst(), monitor: scalperMonitorStatus(),
     safety: safety.killSwitch ? `Kill switch: ${safety.killSwitchReason}` : safety.safeMode ? `Safe mode: ${safety.safeModeReason}` : null,
     serverTime: new Date().toISOString(),
@@ -83,6 +91,7 @@ export async function pdlBfAction(body: Record<string, unknown>, options: { engi
   try {
     if (action === "config") return { config: await setPdlBfConfig((body.config && typeof body.config === "object" ? body.config : {}) as Record<string, unknown>) };
     if (action === "scan") return await runPdlBf(String(body.underlying ?? "NIFTY"), { place: false }) as unknown as Record<string, unknown>;
+    if (action === "bbScan") return await runPdlBb(String(body.underlying ?? "NIFTY"), { place: false }) as unknown as Record<string, unknown>;
     if (action === "backtest") return await recentBacktest(String(body.underlying ?? "NIFTY").toUpperCase());
     if (action === "compare") return await compareRules(String(body.underlying ?? "NIFTY").toUpperCase());
     if (!options.engineOn && ["auto", "autoScan", "exit", "exitAll"].includes(action)) throw new ApiError(409, "This app runs as a viewer: auto-execution and exits are handled by the trading engine.");

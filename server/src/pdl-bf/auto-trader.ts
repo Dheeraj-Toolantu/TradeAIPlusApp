@@ -3,6 +3,7 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { entryOpen, entryWindowLabel } from "../lib/underlyings";
 import { pdlBfConfigNow, runPdlBf, type RunResult } from "./runner";
+import { runPdlBb } from "./bb-runner";
 import { growwConfigured, marketOpenIst } from "../groww/groww-transport";
 import { emitLive, liveViewers } from "../lib/live-bus";
 
@@ -28,6 +29,8 @@ export type AutoDeps = {
   scan?(index: string): Promise<unknown>;
   /** Auto-scan runs only while this is true (market open and Groww configured). */
   scanAllowed?(now: number): boolean;
+  /** The index Bollinger reversal strategy (when bbReversal.enabled). Defaults to runPdlBb. */
+  runBb?(index: string, options: { place: boolean }): Promise<RunResult>;
 };
 type State = { autoScan: boolean; scanTimer: ReturnType<typeof setInterval> | null; scanning: Set<string>; lastAutoScanAt: string | null; autoScans: number; enabled: boolean; updatedAt: string | null; loaded: boolean; timer: ReturnType<typeof setTimeout> | null; busy: boolean; deps: AutoDeps | null; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; events: AutoEvent[]; lastByIndex: Record<string, AutoEvent> };
 
@@ -47,6 +50,7 @@ function defaultDeps(): AutoDeps {
     load: async () => { const snapshot = await getDoc(doc(db, ...CONFIG_DOC)); return snapshot.exists() ? snapshot.data() as { enabled?: boolean } : null; },
     save: async (config) => { await setDoc(doc(db, ...CONFIG_DOC), config); },
     scan: (index) => runPdlBf(index, { place: false }),
+    runBb: (index, options) => runPdlBb(index, options),
     scanAllowed: () => marketOpenIst() && growwConfigured(),
   };
 }
@@ -87,6 +91,16 @@ export async function pdlAutoTraderTick() {
       if (result.waiting) { record({ index, status: "WAITING", text: result.summary || "PDL-BF: waiting for a confirmed setup" }); continue; }
       record({ index, status: result.blockedByOpenTrade ? "IN_TRADE" : "BLOCKED", text: result.error ?? "Not placed" });
     }
+    // The index Bollinger reversal strategy: its own on / off switch and index list.
+    const bb = pdlBfConfigNow().bbReversal;
+    if (bb?.enabled && deps().runBb) {
+      for (const index of bb.underlyings.filter((item) => entryOpen(item, now))) {
+        const label = `BB ${index}`;
+        const result = await deps().runBb!(index, { place: true }).catch((error: unknown) => ({ placed: false, waiting: false, error: error instanceof Error ? error.message : "run failed", summary: "" }) as RunResult);
+        if (result.placed) { state.lastPlacedAt = new Date(deps().now()).toISOString(); placed ??= label; record({ index: label, status: "PLACED", text: result.summary }); continue; }
+        record({ index: label, status: result.waiting ? "WAITING" : result.blockedByOpenTrade ? "IN_TRADE" : "BLOCKED", text: result.waiting ? result.summary : result.error ?? "Not placed" });
+      }
+    }
     return { placed };
   } finally {
     state.busy = false;
@@ -112,6 +126,14 @@ export async function pdlAutoScanTick() {
     state.scanning.add(index);
     started.push(index);
     void scan(index).catch(() => null).finally(() => state.scanning.delete(index));
+  }
+  const bb = pdlBfConfigNow().bbReversal;
+  if (bb?.enabled && deps().runBb) for (const index of bb.underlyings) {
+    const key = `BB:${index}`;
+    if (state.scanning.has(key)) continue;
+    state.scanning.add(key);
+    started.push(key);
+    void deps().runBb!(index, { place: false }).catch(() => null).finally(() => state.scanning.delete(key));
   }
   if (started.length) { state.autoScans += 1; state.lastAutoScanAt = new Date(now).toISOString(); }
   return { skipped: false as const, started };

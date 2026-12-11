@@ -1,6 +1,6 @@
 import { createGrowwTransport } from "./groww-transport";
 import { loadGrowwInstrumentCatalog } from "./groww-instruments";
-import { contractBySymbol, derivativesFor, nearestOptionExpiry } from "./underlying-catalog";
+import { contractBySymbol, derivativesFor, nearestFuture, nearestOptionExpiry } from "./underlying-catalog";
 import { isRateLimitError } from "./groww-rate-limiter";
 import type { PdlBfCandle } from "../strategy/pdl-bf-engine";
 
@@ -131,4 +131,14 @@ export async function optionQuote(symbol: string, underlying: string): Promise<n
   const payload = payloadOf(body);
   const price = Number(payload.ltp ?? payload.last_price ?? payload.lastPrice);
   return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+/**
+ * The index signal series for the Bollinger reversal strategy: the near-month future's candles (the spot
+ * index carries no volume, and the strategy needs it for VWAP and the volume ratio). One source, used consistently.
+ */
+export async function indexFutureHistory(underlying: string, timeframe: string, days: number): Promise<{ symbol: string; candles: PdlBfCandle[] }> {
+  const future = nearestFuture(await derivativesFor(underlying.toUpperCase()));
+  if (!future) throw new Error(`No ${underlying} future in Groww's instrument list.`);
+  return { symbol: future.tradingSymbol, candles: await optionHistory(future.tradingSymbol, timeframe, days) };
 }

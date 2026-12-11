@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, istDateTime, istTime, num, pnlTone, signedInr, type BacktestResult, type CompareResult, type Dashboard, type GroupStats, type JournalEntry, type Performance, nativeApp } from "../api";
-import { Empty, Icon, LevelChip, Segmented, TypeChip, OiChip, oiVerdictLabel } from "../components/ui";
+import { BbChip, bbVerdictLabel, Empty, Icon, LevelChip, Segmented, TypeChip, OiChip, oiVerdictLabel } from "../components/ui";
 
 const OUTCOME: Record<string, { label: string; tone: string }> = {
   TARGET_HIT: { label: "Target", tone: "up" }, STOPLOSS_HIT: { label: "Stop-loss", tone: "down" }, SQUARE_OFF: { label: "Square-off", tone: "" },
@@ -98,6 +98,7 @@ function PerformanceView({ performance: p }: { performance: Performance }) {
       <Breakdown title="By level" groups={p.byLevel} label={(key) => (key === "P4HL" ? "4H low" : key)} />
       <Breakdown title="By trade" groups={p.byTrade} label={(key) => (key === "1M" ? "Trade 2 · 1m" : "Trade 1 · 5m")} />
       <Breakdown title="By OI reading (advisory)" groups={p.byOi ?? {}} label={oiVerdictLabel} />
+      <Breakdown title="By Bollinger verdict (advisory)" groups={p.byBollinger ?? {}} label={bbVerdictLabel} />
       <Breakdown title="By OI pattern" groups={p.byOiPattern ?? {}} label={(key) => (key === "NOT_RECORDED" ? "Not recorded" : key.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()))} />
     </>
   );
@@ -135,6 +136,7 @@ function TradeCard({ entry, open, onToggle }: { entry: JournalEntry; open: boole
             <span className={`chip ${entry.tradeType === "1M" ? "violet" : "accent"}`}>{entry.tradeType === "1M" ? "Trade 2 · 1m" : "Trade 1 · 5m"}</span>
             <span className={`chip ${outcome.tone}`}>{outcome.label}</span>
             <OiChip verdict={entry.oiVerdict} />
+            <BbChip verdict={entry.bbVerdict} />
           </div>
         </div>
         <div className="pos-pnl">

@@ -16,6 +16,33 @@ export type PdlBfConfig = {
   confirmGreenCandle: boolean; confirmMinBodyPct: number; confirmMinRelativeVolume: number; maxQuoteAgeSeconds: number; ranking: string;
   slippagePct: number; trade1Lots: number; trade2Enabled: boolean; trade2Lots: number;
   scaleOut: Record<"NIFTY" | "BANKNIFTY" | "SENSEX", ScaleOut>; indexMode: "FIRST_CONFIRMED" | "ALL"; minDelta: number; maxDelta: number;
+  bbReversal: BbReversalConfig;
+};
+
+/** The index PDL / PDH Bollinger reversal strategy (server: strategy/bb-reversal.ts). */
+export type BbModule = "bollinger" | "rsi" | "vwap" | "ema" | "adx" | "volume" | "candle" | "relativeStrength";
+export type BbReversalConfig = {
+  enabled: boolean; underlyings: string[]; sides: Array<"CE" | "PE">; period: number; stdDev: number;
+  bandWalkCount: number; bandWalkWindow: number; bbwExpansionPct: number; squeezePercentile: number; squeezeLookback: number;
+  rsiPeriod: number; emaFast: number; emaSlow: number; adxPeriod: number; adxTrendLevel: number; volumeLookback: number; minVolumeRatio: number;
+  minRejectionWick: number; minCloseLocation: number; pivotBars: number; divergenceLookback: number; reclaimWithinBars: number;
+  triggerBufferPoints: number; triggerExpiryBars: number; stopBufferPoints: number; riskReward: number; maxPremiumLossPct: number;
+  lots: number; maxCyclesPerSide: number; minScore: number; modes: Record<BbModule, OiMode>; premiumFilter: OiMode;
+};
+export type BbVerdict = "SUPPORTS" | "NEUTRAL" | "AGAINST" | "NO_DATA";
+export type BbBands = { middle: number; upper: number; lower: number; percentB: number | null; bandwidth: number | null; bandwidthChange: number | null };
+export type BbReading = { side: "CE" | "PE"; verdict: BbVerdict; score: number | null; scoreLabel: string; bands: BbBands | null; r1: boolean | null; r3: boolean | null; r4: boolean | null; r2: { outsideCount: number; flag: boolean; strong: boolean }; label: string };
+export type BbSignal = {
+  setupId: string; underlying: string; side: "CE" | "PE"; levelKind: "PDL" | "PDH"; level: number;
+  state: "SCANNING" | "SWEPT" | "CONFIRMED" | "TRIGGERED" | "BLOCKED" | "INVALIDATED" | "EXPIRED";
+  futureSymbol: string; sweepTime: string | null; sweepExtreme: number | null; sweepDepth: number | null;
+  confirmation: { time: string; open: number; high: number; low: number; close: number; volume: number } | null;
+  triggerLevel: number | null; triggerDeadline: string | null; trigger: { time: string; price: number } | null; indexStop: number | null;
+  verdict: BbVerdict | null; score: number | null; scoreLabel: string | null; label: string | null;
+  r1: boolean | null; r2: "NONE" | "FLAG" | "STRONG" | null; r3: boolean | null; r4: boolean | null; bands: BbBands | null;
+  modules: Array<{ key: BbModule; name: string; mode: OiMode; pass: boolean | null; detail: string }>;
+  eligible: boolean; blockReasons: string[]; note: string; validation: string; updatedAt: string;
+  order: { symbol: string; entry: number; stop: number; target: number; lots: number; quantity: number; room: string } | null;
 };
 
 export type ScannerRow = {
@@ -39,6 +66,7 @@ export type Signal = {
   confirmation: { time: string; open: number; high: number; low: number; close: number; volume: number } | null;
   entryReference: number | null; stopLoss: number | null; target: number | null; riskReward: number; validation: string; state: SetupState;
   oi?: OiReading | null;
+  bollinger?: BbReading | null;
 };
 
 export type Ladder = { t1: { price: number; quantity: number; done: boolean }; t2: { price: number; quantity: number; done: boolean }; breakeven: number; trailGap: number };
@@ -50,7 +78,7 @@ export type Position = {
 
 export type JournalEntry = {
   tradeId: string; setupId: string; mode: string; status: "OPEN" | "CLOSED"; tradingDate: string; weekday: string; underlying: string; symbol: string;
-  optionType: "CE" | "PE"; strike: number; expiry: string; lotSize: number; previousDayLow: number; levelKind?: "PDL" | "P4HL"; referenceLevel?: number; referenceSource?: string;
+  optionType: "CE" | "PE"; strike: number; expiry: string; lotSize: number; previousDayLow: number; levelKind?: "PDL" | "P4HL" | "BB_PDL" | "BB_PDH"; referenceLevel?: number; referenceSource?: string;
   breakdownTime: string | null; breakdownPrice: number | null; lowestAfterBreakdown: number | null; breakdownDepthPct: number | null;
   confirmationTime: string | null; confirmationOpen: number | null; confirmationHigh: number | null; confirmationLow: number | null; confirmationClose: number | null;
   recoveryCandles: number | null; entryReferencePrice: number; entryTime: string; entryPrice: number; entrySlippage: number; lots: number; quantity: number;
@@ -58,6 +86,7 @@ export type JournalEntry = {
   exitReason: string | null; outcome: string | null; highestPremium: number | null; lowestPremium: number | null; holdingMinutes: number | null;
   grossPnl: number | null; charges: number | null; netPnl: number | null; rMultiple: number | null; tradeType?: "5M" | "1M";
   scaleOuts?: Array<{ exitTime: string; exitPrice: number; exitReason: string; quantity: number; grossPnl: number; charges: number; netPnl: number }>; notes: string;
+  bbMode?: OiMode; bbVerdict?: BbVerdict; bbScore?: number | null; bbLabel?: string;
   oiMode?: OiMode; oiVerdict?: OiVerdict; oiPattern?: string; oiChangePct?: number | null; oppositeOiChangePct?: number | null; oiIvSpike?: boolean; oiLabel?: string;
 };
 
@@ -66,7 +95,7 @@ export type Performance = {
   totalBreakdowns: number; confirmedSignals: number; today: { breakdowns: number; confirmed: number };
   executedTrades: number; openTrades: number; winningTrades: number; losingTrades: number; winRate: number; averageWin: number; averageLoss: number;
   profitFactor: number | null; grossPnl: number; charges: number; netPnl: number; maxDrawdown: number; maxConsecutiveLosses: number;
-  averageHoldingMinutes: number; averageR: number; byLevel: Record<string, GroupStats>; byTrade: Record<string, GroupStats>; byOi?: Record<string, GroupStats>; byOiPattern?: Record<string, GroupStats>; byOptionType: Record<string, GroupStats>;
+  averageHoldingMinutes: number; averageR: number; byLevel: Record<string, GroupStats>; byTrade: Record<string, GroupStats>; byOi?: Record<string, GroupStats>; byOiPattern?: Record<string, GroupStats>; byBollinger?: Record<string, GroupStats>; byOptionType: Record<string, GroupStats>;
   byOutcome: Record<string, number>;
 };
 
@@ -79,6 +108,8 @@ export type Credentials = {
 
 export type Dashboard = {
   config: PdlBfConfig; scanner: Record<string, ScannerRow[]>; lastScanAt: Record<string, string>; signals: Signal[]; positions: Position[];
+  /** The index Bollinger reversal strategy (servers from before it existed omit it). */
+  bollinger?: { enabled: boolean; underlyings: string[]; signals: BbSignal[]; lastScanAt: Record<string, string>; summary: Record<string, string> };
   journal: JournalEntry[]; performance: Performance; alerts: Alert[]; strikeSelection: Record<string, string>; entryWindow: string;
   autoTrader: { enabled: boolean; autoScan?: boolean; autoScanEveryMs?: number; lastAutoScanAt?: string | null; autoScans?: number; running: boolean; lastRunAt: string | null; nextRunAt: string | null; lastPlacedAt: string | null; lastByIndex: Record<string, AutoEvent>; events: AutoEvent[] };
   book: { date: string; realized: number; unrealized: number; total: number; trades: number; open: number; wins: number; losses: number; winRate: number };

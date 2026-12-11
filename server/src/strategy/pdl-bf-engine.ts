@@ -30,6 +30,7 @@
  * which setups were traded).
  */
 import type { OiMode } from "./pdl-bf-oi";
+import { bbReversalConfig, DEFAULT_BB_REVERSAL_CONFIG, type BbReversalConfig } from "./bb-reversal";
 
 export type PdlBfCandle = { time: number; open: number; high: number; low: number; close: number; volume: number; /** Open interest at the candle close (F&O candles that carry it). */ oi?: number };
 
@@ -127,6 +128,11 @@ export type PdlBfConfig = {
   /** Strike selection: |delta| band a strike must sit in (when the chain has Greeks). */
   minDelta: number;
   maxDelta: number;
+  /**
+   * The index PDL / PDH Bollinger reversal strategy (bb-reversal.ts): its on / off switch, each module's
+   * OFF / ADVISORY / REQUIRED mode, and the Bollinger filter on the premium setups above (premiumFilter).
+   */
+  bbReversal: BbReversalConfig;
 };
 export type PdlBfIndex = "NIFTY" | "BANKNIFTY" | "SENSEX";
 /** Whether a contract of this underlying may confirm on its breakdown candle. */
@@ -185,6 +191,7 @@ export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
   indexMode: "FIRST_CONFIRMED",
   minDelta: 0.3,
   maxDelta: 0.7,
+  bbReversal: DEFAULT_BB_REVERSAL_CONFIG,
 };
 
 const OI_MODES: OiMode[] = ["OFF", "ADVISORY", "REQUIRED"];
@@ -266,6 +273,7 @@ export function pdlBfConfig(input: Partial<Record<keyof PdlBfConfig, unknown>> =
     indexMode: raw.indexMode === "ALL" ? "ALL" : raw.indexMode === "FIRST_CONFIRMED" ? "FIRST_CONFIRMED" : d.indexMode,
     minDelta: clampNum(raw.minDelta, 0, 1, d.minDelta),
     maxDelta: Math.max(clampNum(raw.minDelta, 0, 1, d.minDelta), clampNum(raw.maxDelta, 0, 1, d.maxDelta)),
+    bbReversal: bbReversalConfig(raw.bbReversal),
   };
 }
 
