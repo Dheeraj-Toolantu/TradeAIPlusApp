@@ -204,3 +204,48 @@ export const ago = (value: string | null | undefined, now = Date.now()) => {
   return seconds < 60 ? `${seconds}s ago` : seconds < 3600 ? `${Math.round(seconds / 60)}m ago` : `${Math.round(seconds / 3600)}h ago`;
 };
 export const pnlTone = (value: number | null | undefined) => (!value ? "flat" : value > 0 ? "up" : "down");
+
+// ---- Sweep Reversal (scalper strategy) ---------------------------------------------------------------
+export type SweepIndex = "NIFTY" | "BANKNIFTY" | "SENSEX";
+export const SWEEP_INDEXES: SweepIndex[] = ["NIFTY", "BANKNIFTY", "SENSEX"];
+export type SweepPoints = { triggerBufferPoints: number; maxRiskPoints: number; breakevenBufferPoints: number };
+export type SweepStrategy = {
+  version: string; underlying: SweepIndex; references: string[]; minSweepAtr: number; maxSweepAtr: number; allowSameCandleReclaim: boolean; minRelativeVolume: number; volumeFilter: "REQUIRED" | "OFF";
+  minCandleBodyRatio: number; vwapRequired: boolean; maxChaseAtr: number; setupExpiryCandles: number; minAvailableMoveAtr: number; minRewardRisk: number; initialSlBufferAtr: number; maxRiskAtr: number;
+  breakevenTriggerR: number; trailingActivationR: number; trailingAtrMultiplier: number; exitAtTarget: boolean; adxBlockAbove: number; entryStartMinutes: number; entryEndMinutes: number; exitMinutes: number;
+  cooldownMinutes: number; maxTradesPerDay: number; maxConsecutiveLosses: number; maxRiskPerTrade: number; maxDailyLoss: number; maxLots: number; [key: string]: unknown;
+};
+export type SweepSelector = { requireVix: boolean; maxSpreadPct: number; minVolume: number; minOpenInterest: number; objective: "LOWEST_PREMIUM" | "HIGHEST_SCORE"; deltaTarget: number; minScore: number; slippagePct: number; [key: string]: unknown };
+export type SweepSettings = { strategy: SweepStrategy; points: Record<SweepIndex, SweepPoints>; selector: SweepSelector; indexes: Record<SweepIndex, boolean>; autoEnter: boolean };
+export type SweepFeasibility = { ok: boolean; code: string | null; reason: string; entry: number; stop: number; risk: number; target: number | null; rewardRisk: number | null; obstacle: { price: number; label: string } | null };
+export type SweepSetup = { setupId: string; family: string; kind: string; direction: "CALL" | "PUT"; state: string; code: string | null; reason: string; level: number; trigger: number | null; sweepExtreme: number | null; sweepRatio: number | null; events: Array<{ at: number; state: string; text: string }> };
+export type SweepIndexView = {
+  enabled: boolean; lastScanAt: string | null; dataIssue: string | null; volumeSource: string | null; lastResult: { at: string; status: string; text: string } | null;
+  levels: { pdh: number; pdl: number; pdc: number; previousSessionDate: string } | null;
+  references: Array<{ kind: string; level: number; source: string; direction: string }>; fourHourDisabled: string | null;
+  indicators: { close: number | null; atr: number | null; sma: number | null; vwap: number | null; relVolume: number | null; regime: string } | null;
+  setups: SweepSetup[]; candidates: Array<{ candidateId: string; families: string[]; direction: string; confluence: boolean; feasibility: SweepFeasibility }>;
+  lastSelection: { ok: boolean; code: string; reason: string; regime: string | null; selected: { symbol: string; lots: number; ask: number; delta: number } | null } | null;
+};
+export type SweepPosition = { id: string; label: string; underlying: string; quantity: number; entry: number; value: number; pnl: number; stop: number | null; target: number | null; spot: { entry: number; stop: number; target: number } | null; trail?: { rule: string; stage: string }; openedAt: string; status: string };
+export type SweepJournalRow = {
+  tradeId: string; index?: SweepIndex; tradingDate: string; direction: "CALL" | "PUT"; families: string[]; confluence: boolean; entryTime: string; status: "OPEN" | "CLOSED";
+  underlying: { entry: number; stop: number; initialStop: number; target: number; rewardRisk: number | null; level: number; reference: string; sweepRatio: number | null };
+  option: { symbol: string; lots: number; quantity: number; entryPrice: number; premiumStop: number; premiumTarget: number };
+  selection: { regime: string | null; vix: number | null };
+  exitTime?: string; exitPrice?: number; exitReason?: string; netPnl?: number; underlyingStage?: string;
+};
+export type SweepStats = { trades: number; winRate: number | null; net: number; profitFactor: number | null; expectancy: number | null };
+export type SweepDashboard = {
+  settings: SweepSettings; nextRunAt: string | null; vix: { value: number; change: number | null; at: number } | null; indexes: Record<SweepIndex, SweepIndexView>;
+  positions: SweepPosition[]; journal: SweepJournalRow[]; decisions: Array<{ at: string; index: string; id: string; status: string; code: string | null; text: string }>;
+  performance: { all: SweepStats; byIndex: Record<string, SweepStats>; byFamily: Record<string, SweepStats>; byDirection: Record<string, SweepStats> };
+  entryWindow: string;
+};
+export type SweepBacktestStats = { trades: number; wins: number; losses: number; winRate: number; points: number; totalR: number; avgR: number; pnl: number; profitFactor: number | null; maxDrawdown: number; bestR: number; worstR: number };
+export type SweepBacktestTrade = { date: string; family: string; direction: "CALL" | "PUT"; confluence: boolean; level: number; entryTime: string; entry: number; stop: number; initialStop: number; target: number | null; rewardRisk: number | null; exitTime: string; exit: number; exitReason: string; stage: string; points: number; r: number; pnl: number; charges: number };
+export type SweepBacktest = {
+  underlying: SweepIndex; from: string | null; to: string | null; tradingDays: number; requestedDays: number; lotSize: number; volumeSource: string | null; candles: number;
+  stats: SweepBacktestStats; byFamily: Record<string, SweepBacktestStats>; byDirection: Record<string, SweepBacktestStats>;
+  trades: SweepBacktestTrade[]; daily: Array<{ date: string; trades: number; pnl: number; r: number }>; rejections: Array<{ code: string; count: number }>; setupsSeen: number; assumptions: string[];
+};

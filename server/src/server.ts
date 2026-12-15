@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { configurePdlBfRunner } from "./pdl-bf/runner";
 import { ensureScalperMonitor, scalperMonitorStatus } from "./pdl-bf/scalper-monitor";
 import { ensurePdlAutoTrader } from "./pdl-bf/auto-trader";
+import { ensureSweepAuto } from "./sweep/runner";
 import { ApiError, pdlBfAction, pdlBfDashboardPayload, pdlBfJournalCsv } from "./api";
 import { accessMode, checkAccessCode, credentialsStatus, loadAppSecrets, setAccessCode, setGrowwCredentials } from "./lib/app-secrets";
 import { growwConfigured, marketOpenIst } from "./groww/groww-transport";
@@ -33,7 +34,7 @@ configurePdlBfRunner({});
 // Credentials saved in the app (Groww) are loaded before the engine starts scanning.
 void loadAppSecrets()
   .catch((error) => console.error("Could not load saved credentials:", error instanceof Error ? error.message : error))
-  .finally(() => { if (ENGINE_ON) { ensureScalperMonitor(); ensurePdlAutoTrader(); } });
+  .finally(() => { if (ENGINE_ON) { ensureScalperMonitor(); ensurePdlAutoTrader(); ensureSweepAuto(() => marketOpenIst() && growwConfigured()); } });
 
 // Wrong access codes: at most 10 per client per 10 minutes.
 const failures = new Map<string, { count: number; until: number }>();

@@ -5,6 +5,8 @@ import { setEngineGate } from "../../../server/src/lib/engine-gate";
 import { configurePdlBfRunner } from "../../../server/src/pdl-bf/runner";
 import { ensureScalperMonitor } from "../../../server/src/pdl-bf/scalper-monitor";
 import { ensurePdlAutoTrader, setPdlAutoScan, setPdlAutoTrader } from "../../../server/src/pdl-bf/auto-trader";
+import { ensureSweepAuto } from "../../../server/src/sweep/runner";
+import { growwConfigured, marketOpenIst } from "../../../server/src/groww/groww-transport";
 import { requireAllThree, tokenExpiry, validateGrowwInput } from "../../../server/src/lib/groww-credentials";
 import { ApiError, pdlBfAction, pdlBfDashboardPayload, pdlBfJournalCsv } from "../../../server/src/api";
 import { addLiveViewer, onLive, throttled } from "../../../server/src/lib/live-bus";
@@ -28,6 +30,8 @@ function start() {
   startLease();
   ensureScalperMonitor();
   ensurePdlAutoTrader();
+  // Sweep Reversal: every enabled index after each 1-minute close, only on the trading phone (lease).
+  ensureSweepAuto(() => leaseHeld() && marketOpenIst() && growwConfigured());
 }
 
 function credentials() {

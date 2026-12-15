@@ -58,6 +58,8 @@ export type OrderRecord = {
   initialStopLoss?: number;
   /** Smart Scalper trailing rule (e.g. VWAP_EMA), its stage and the round-trip charges per unit. */
   trailRule?: string;
+  /** Sweep Reversal: exits on the underlying index level: stop / target in index points; direction CALL or PUT. */
+  underlyingLevels?: { entry: number; stop: number; target: number; initialStop?: number; direction?: "CALL" | "PUT" };
   trailStage?: string;
   trailCostPerUnit?: number;
   /** Smart Scalper risk controls the trader can change on an open position (SMART / RULE / FIXED / OFF). */

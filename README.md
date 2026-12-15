@@ -11,6 +11,7 @@ Use the bottom tab bar to switch screens. **Scanner** is the home screen.
 |---|---|
 | **Scanner** (home) | Today's P&L (realised + unrealised), the auto-execute switch, open positions (SL/target bar, T1/T2 ladder, Exit) and the live scanner for NIFTY / BANKNIFTY / SENSEX |
 | **Signals** | Confirmed breakdown failures with entry validation, plus the alert feed |
+| **Sweep** | The **Sweep Reversal** scalper strategy on NIFTY / BANKNIFTY / SENSEX: live levels, setups and decisions, auto-enter (paper), its own journal and settings, and the **Backtest** (15–90 days per index) |
 | **Journal** | Performance (net P&L, win rate, profit factor, drawdown, by level / trade), the trade log, CSV export and **Replay recent days** |
 | **Settings** | Every strategy parameter (saved to `settings/pdlBfConfig`) and the engine / feed status |
 
@@ -57,6 +58,35 @@ trade 1 (5m), trade 2 (1m) and the backtest. All three values are in Settings �
 - **Required** enters only when the reading *supports* the trade.
 - Not in the backtest: past OI is not available.
 
+## Sweep Reversal (scalper strategy)
+Ported from TradePlusAI's NIFTY Sweep Reversal (v5.0 spec) and extended to **NIFTY, BANKNIFTY and
+SENSEX**. It trades failed breaks of a level on the **index's** 5-minute candles:
+
+| Setup | Level swept | Trade |
+|---|---|---|
+| CALL-PDL / CALL-4H-L | price trades below the previous day low / previous 4H low, then a completed candle closes back above it | buy CALL |
+| PUT-PDH / PUT-4H-H | price trades above the previous day high / previous 4H high, then a completed candle closes back below it | buy PUT |
+
+- **Gates on the reclaim candle:** sweep depth 0.15–0.75 ATR; close beyond SMA50 and session VWAP;
+  body ≥ 50% of the range in the trade's direction; relative volume ≥ 1.2× (near-month futures volume).
+- **Entry:** a break of the reclaim candle's high / low (+ a buffer) within 3 candles. No chasing past 0.15 ATR.
+- **Feasibility:** stop = sweep extreme ± 0.15 ATR. Target = the next level − 0.1 ATR. It needs ≥ 1.5 ATR
+  of room and ≥ 2R.
+- **Strike:** India VIX regime and Greeks pick an ITM option (|delta| ≈ 0.55–0.75). With no fresh VIX, there is no trade.
+- **Management on the index:** breakeven at +1R, a 2×ATR trail from +1.5R, the target, and an exit at 15:15.
+  The premium stop is the backstop.
+- **Per index:** BANKNIFTY and SENSEX scale only the parameters in index points (trigger buffer, max
+  risk, breakeven cushion), which are editable in Sweep → Settings. Each index keeps its own limits
+  (3 trades, 2 consecutive losses, cooldown) and runs one position at a time. PDL-BF trades run alongside.
+- **Paper only.** It runs every minute in market hours on the trading phone (or server). Setups are placed only
+  with **Auto-enter** on.
+- **Storage:** Firestore `sweepRevMobileJournal`, `sweepRevMobileDecisions` and `settings/sweepRevMobileConfig`.
+  These are separate from the web app's Sweep Reversal. Positions are tagged `[TradeAI+]`, and this app manages only its own.
+- **Backtest** (Sweep → Backtest): choose NIFTY, BANKNIFTY or SENSEX and 15 to 90 days.
+  - **Method:** the live engine is replayed over Groww's 5-minute index candles, one completed candle at a time. Daily limits apply as live.
+  - **Results:** index points and R, a ₹ estimate for one lot at |delta| 0.65, the breakdown by setup and direction, and why sweeps did not trade.
+  - **Limits:** there is no VIX or strike filter, because past chains are not available. Volume comes from the futures Groww still lists.
+
 ## Run
 ```bash
 npm install
@@ -70,7 +100,7 @@ use "Add to Home Screen" to install it as an app.
 This server and the TradePlusAI web app share the same database. Only one of them should auto-execute
 PDL-BF, or the same setup can be placed twice. To run this app alongside an active web engine, set
 `ENGINE=off` (viewer mode). This app's auto-execute switch is stored separately in
-`settings/pdlBfMobileAutoTrader`. This app also restores and manages only PDL-BF positions. All
+`settings/pdlBfMobileAutoTrader`. This app also restores and manages only PDL-BF positions and its own Sweep Reversal positions. All
 trading is **paper** only.
 
 ## Hosting on Firebase

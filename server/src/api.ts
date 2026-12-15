@@ -11,6 +11,11 @@ import { readSafeModeState } from "./lib/safe-mode";
 import { growwConfigured, marketOpenIst } from "./groww/groww-transport";
 import { emitLive, liveViewers } from "./lib/live-bus";
 import { optionChain, optionHistory, safeMarketDataError } from "./groww/market-data";
+import { indexCandles } from "./groww/index-data";
+import { derivativesFor, nearestOptionExpiry } from "./groww/underlying-catalog";
+import { isSweepIndex, istDateOf as sweepIstDate } from "./strategy/sweep-reversal/sweep-reversal-engine";
+import { backtestSweepReversal } from "./strategy/sweep-reversal/sweep-backtest";
+import { runSweepReversal, setSweepReversalConfig, sweepConfigFor, sweepReversalDashboard, sweepSettingsLoaded } from "./sweep/runner";
 
 /**
  * The PDL-BF app API as plain functions, shared by the Express server (server.ts) and the Android app,
@@ -81,6 +86,7 @@ export async function pdlBfJournalCsv() { return journalCsv(await pdlBfJournalRo
 export async function pdlBfAction(body: Record<string, unknown>, options: { engineOn: boolean }): Promise<Record<string, unknown>> {
   const action = String(body.action ?? "");
   try {
+    if (action.startsWith("sweep")) return await sweepAction(action, body, options);
     if (action === "config") return { config: await setPdlBfConfig((body.config && typeof body.config === "object" ? body.config : {}) as Record<string, unknown>) };
     if (action === "scan") return await runPdlBf(String(body.underlying ?? "NIFTY"), { place: false }) as unknown as Record<string, unknown>;
     if (action === "backtest") return await recentBacktest(String(body.underlying ?? "NIFTY").toUpperCase());
@@ -146,4 +152,59 @@ async function recentBacktest(underlying: string) {
   }));
   const result = backtestPdlBf({ contracts, config, capital: Number(process.env.PAPER_CAPITAL ?? 100_000) });
   return { underlying, contracts: contracts.length, ...result, assumptions: [...result.assumptions, "Recent-days replay of currently listed contracts only (survivorship bias); not a substitute for a 6-12 month evaluation."] };
+}
+
+// ---- Sweep Reversal (scalper strategy) ---------------------------------------------------------------
+const DAY_MS = 86_400_000;
+
+/** sweep | sweepConfig | sweepScan | sweepBacktest | sweepExit | sweepExitAll */
+async function sweepAction(action: string, body: Record<string, unknown>, options: { engineOn: boolean }): Promise<Record<string, unknown>> {
+  if (action === "sweep") return await sweepReversalDashboard() as unknown as Record<string, unknown>;
+  if (action === "sweepConfig") {
+    const input = (body.config && typeof body.config === "object" ? body.config : {}) as Record<string, unknown>;
+    try { return { settings: await setSweepReversalConfig(input as Parameters<typeof setSweepReversalConfig>[0]) }; } catch (error) { throw new ApiError(409, error instanceof Error ? error.message : "Not saved"); }
+  }
+  const underlying = String(body.underlying ?? "NIFTY").toUpperCase();
+  if (action === "sweepScan") return await runSweepReversal(underlying, { place: false }) as unknown as Record<string, unknown>;
+  if (action === "sweepBacktest") return await sweepBacktest(underlying, Number(body.days));
+  if (action === "sweepExit" || action === "sweepExitAll") {
+    if (!options.engineOn) throw new ApiError(409, "This app runs as a viewer: exits are handled by the trading engine.");
+    const scalper = getScalper();
+    const open = (await scalper.snapshot()).positions.filter((position) => position.status === "OPEN" && position.trail?.rule === "SWEEP_REV");
+    const chosen = action === "sweepExitAll" ? open : open.filter((position) => position.id === String(body.id ?? ""));
+    if (!chosen.length) throw new ApiError(404, "That position is not open any more.");
+    const summaries: string[] = [];
+    for (const index of [...new Set(chosen.map((position) => position.underlying))]) {
+      const result = await scalper.exit(index, chosen.filter((position) => position.underlying === index).map((position) => position.id));
+      summaries.push(result.summary);
+    }
+    emitLive("exit");
+    return { summary: summaries.join(" · ") };
+  }
+  throw new ApiError(400, "Unknown action");
+}
+
+/**
+ * Sweep Reversal backtest on NIFTY, BANKNIFTY or SENSEX: the index's 5-minute candles for the last
+ * `days` calendar days (plus a week of warm-up) from Groww, replayed through the live engine.
+ */
+async function sweepBacktest(underlying: string, daysInput: number) {
+  if (!isSweepIndex(underlying)) throw new ApiError(400, "Backtest NIFTY, BANKNIFTY or SENSEX.");
+  const days = Math.min(90, Math.max(5, Math.round(Number.isFinite(daysInput) ? daysInput : 30)));
+  const settings = await sweepSettingsLoaded();
+  const config = sweepConfigFor(underlying, settings);
+  const now = Date.now();
+  const history = await indexCandles(underlying, now - (days + 7) * DAY_MS, now, "backtest");
+  if (!history.candles.length) throw new Error(`Groww returned no ${underlying} 5-minute candles.`);
+  const derivatives = await derivativesFor(underlying).catch(() => null);
+  const expiry = derivatives ? nearestOptionExpiry(derivatives) : null;
+  const lotSize = Number(derivatives?.options.find((item) => item.expiryDate === expiry)?.lotSize ?? 0) || ({ NIFTY: 65, BANKNIFTY: 30, SENSEX: 20 } as const)[underlying];
+  const result = backtestSweepReversal({
+    underlying, candles: history.candles, config, lotSize, delta: settings.selector.deltaTarget, slippagePct: settings.selector.slippagePct,
+    exchange: underlying === "SENSEX" ? "BSE" : "NSE", fromDate: sweepIstDate(now - days * DAY_MS),
+  });
+  return {
+    ...result, requestedDays: days, lotSize, volumeSource: history.volumeSource, candles: history.candles.length,
+    assumptions: [...result.assumptions, history.volumeSource ? `Volume: ${history.volumeSource.replace(/^LISTED_FUTURES:/, "listed futures ")} (expired contracts are not in Groww's list).` : "No futures volume: the relative-volume gate could not be checked (VWAP unavailable) — expect few or no setups."],
+  };
 }

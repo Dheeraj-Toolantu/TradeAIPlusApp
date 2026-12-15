@@ -7,11 +7,13 @@ import { ScannerTab } from "./tabs/ScannerTab";
 import { SignalsTab } from "./tabs/SignalsTab";
 import { JournalTab } from "./tabs/JournalTab";
 import { SettingsTab } from "./tabs/SettingsTab";
+import { SweepTab } from "./tabs/SweepTab";
 
-type Tab = "scanner" | "signals" | "journal" | "settings";
+type Tab = "scanner" | "signals" | "sweep" | "journal" | "settings";
 const TABS: Array<{ id: Tab; label: string; icon: JSX.Element }> = [
   { id: "scanner", label: "Scanner", icon: Icon.scanner },
   { id: "signals", label: "Signals", icon: Icon.signals },
+  { id: "sweep", label: "Sweep", icon: Icon.sweep },
   { id: "journal", label: "Journal", icon: Icon.journal },
   { id: "settings", label: "Settings", icon: Icon.settings },
 ];
@@ -83,6 +85,8 @@ export default function App() {
 
   const go = (next: Tab) => { window.location.hash = `/${next}`; setTab(next); window.scrollTo({ top: 0 }); };
   const notify = (text: string, isError = false) => setToast({ text, error: isError });
+  const onSweepError = useCallback((message: string) => setToast({ text: message, error: true }), []);
+  const onSweepNotice = useCallback((message: string) => setToast({ text: message }), []);
 
   const run = async (key: string, work: () => Promise<string | undefined>) => {
     setBusy(key);
@@ -131,6 +135,7 @@ export default function App() {
           <>
             {tab === "scanner" && <ScannerTab data={data} index={index} setIndex={setIndex} onAuto={onAuto} onAutoScan={onAutoScan} onExit={setConfirmExit} live={live} busy={busy} />}
             {tab === "signals" && <SignalsTab data={data} />}
+            {tab === "sweep" && <SweepTab groww={data.groww} canTrade={data.engine === "on"} onError={onSweepError} onNotice={onSweepNotice} />}
             {tab === "journal" && <JournalTab data={data} onError={(message) => notify(message, true)} />}
             {tab === "settings" && <SettingsTab data={data} onSave={onSave} saving={busy === "config"} onAuto={onAuto} autoBusy={busy === "auto"} onAutoScan={onAutoScan} onLock={lock} onChangeServer={changeServer} onTakeOver={onTakeOver} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />}
           </>
