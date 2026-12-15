@@ -25,7 +25,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     env:
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN || vars.EXPO_TOKEN }}
       CI: 1
     steps:
       - uses: actions/checkout@v5
