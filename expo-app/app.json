@@ -29,6 +29,14 @@
     "platforms": [
       "ios",
       "android"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "83eac80a-655d-4d7f-885e-56edaf0e1c79"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/83eac80a-655d-4d7f-885e-56edaf0e1c79"
+    }
   }
 }

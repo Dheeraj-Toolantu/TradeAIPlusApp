@@ -48,10 +48,6 @@ jobs:
         if: steps.token.outputs.ok == 'true'
         working-directory: expo-app
         run: npm install --no-audit --no-fund
-      - name: Link the Expo project
-        if: steps.token.outputs.ok == 'true'
-        working-directory: expo-app
-        run: npx --yes eas-cli@latest init --non-interactive --force
       - name: Host the web app on EAS Hosting
         if: steps.token.outputs.ok == 'true'
         working-directory: expo-app
@@ -59,6 +55,6 @@ jobs:
       - name: Publish the Expo Go update
         if: steps.token.outputs.ok == 'true'
         working-directory: expo-app
-        run: |
-          npx --yes eas-cli@latest update:configure --non-interactive || true
-          npx --yes eas-cli@latest update --branch preview --environment preview --message "${GITHUB_SHA::7} ${GITHUB_REF_NAME}" --non-interactive
+        # Project @dh90vishwa/tradeai-pdlbf; this fixed Expo Go link always opens the latest "preview" update:
+        #   exp://u.expo.dev/83eac80a-655d-4d7f-885e-56edaf0e1c79?runtime-version=1.0.0&channel-name=preview
+        run: npx --yes eas-cli@latest update --branch preview --environment preview --message "${GITHUB_SHA::7} ${GITHUB_REF_NAME}" --non-interactive
