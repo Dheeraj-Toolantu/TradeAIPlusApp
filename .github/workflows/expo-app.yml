@@ -1,0 +1,64 @@
+# Publishes TradeAI+ to Expo, the same way as the philomathean app:
+#  1. the mobile web app (client/) is built and hosted on EAS Hosting at https://tradeai-pdlbf.expo.app (eas deploy);
+#  2. the Expo app (expo-app/), which shows that page in a WebView, is published as an update on the "preview"
+#     branch so it opens on an iPhone, iPad or Android phone in Expo Go.
+# Needs the repository secret EXPO_TOKEN: an access token from expo.dev → Account settings → Access tokens.
+name: Expo app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'client/**'
+      - 'expo-app/**'
+      - '.github/workflows/expo-app.yml'
+
+concurrency:
+  group: expo-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      CI: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Check for the Expo token
+        id: token
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::warning title=No EXPO_TOKEN::Add the EXPO_TOKEN repository secret (expo.dev → Account settings → Access tokens) to publish the app to Expo."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the web app
+        if: steps.token.outputs.ok == 'true'
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Install the Expo app
+        if: steps.token.outputs.ok == 'true'
+        working-directory: expo-app
+        run: npm install --no-audit --no-fund
+      - name: Link the Expo project
+        if: steps.token.outputs.ok == 'true'
+        working-directory: expo-app
+        run: npx --yes eas-cli@latest init --non-interactive --force
+      - name: Host the web app on EAS Hosting
+        if: steps.token.outputs.ok == 'true'
+        working-directory: expo-app
+        run: npx --yes eas-cli@latest deploy --prod --export-dir ../client/dist --alias tradeai-pdlbf --non-interactive
+      - name: Publish the Expo Go update
+        if: steps.token.outputs.ok == 'true'
+        working-directory: expo-app
+        run: |
+          npx --yes eas-cli@latest update:configure --non-interactive || true
+          npx --yes eas-cli@latest update --branch preview --environment preview --message "${GITHUB_SHA::7} ${GITHUB_REF_NAME}" --non-interactive

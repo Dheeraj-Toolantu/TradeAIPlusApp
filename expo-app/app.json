@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "TradeAI+ PDL-BF",
+    "slug": "tradeai-pdlbf",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#060a13",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "ios": {
+      "bundleIdentifier": "in.tradeaiplus.pdlbf",
+      "supportsTablet": true,
+      "requireFullScreen": false,
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "in.tradeaiplus.pdlbf",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#060a13"
+      }
+    },
+    "owner": "dh90vishwa",
+    "platforms": [
+      "ios",
+      "android"
+    ]
+  }
+}

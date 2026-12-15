@@ -1,9 +1,0 @@
-{
-  "expo": {
-    "name": "TradeAI+ PDL-BF",
-    "slug": "tradeai-pdlbf",
-    "version": "1.0.0",
-    "platforms": ["web"],
-    "web": { "output": "single" }
-  }
-}
