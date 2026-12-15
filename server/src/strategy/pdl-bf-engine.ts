@@ -29,8 +29,9 @@
  * exactly the same setup state from market data (nothing has to be remembered between calls except
  * which setups were traded).
  */
+import type { OiMode } from "./pdl-bf-oi";
 
-export type PdlBfCandle = { time: number; open: number; high: number; low: number; close: number; volume: number };
+export type PdlBfCandle = { time: number; open: number; high: number; low: number; close: number; volume: number; /** Open interest at the candle close (F&O candles that carry it). */ oi?: number };
 
 export type PdlBfState =
   | "SCANNING" | "BREAKDOWN_DETECTED" | "WAITING_FOR_RECOVERY" | "CONFIRMED" | "ENTRY_PENDING"
@@ -86,8 +87,29 @@ export type PdlBfConfig = {
   entryEndMinutes: number;
   /** Minimum candles in the previous session for its low to be trusted (75 in a full NSE session at 5m). */
   minPreviousSessionCandles: number;
-  /** A candle that dips below PDL and closes back above it confirms itself (the breach came first, intrabar). */
+  /**
+   * A candle that dips below the level and closes back above it confirms itself (the breach came first,
+   * intrabar), set per index. allowSameCandleConfirmation is the older single switch: it is kept in step
+   * (on only when every index is on) and seeds the per-index values of a config saved before they existed.
+   */
+  sameCandleConfirmation: Record<PdlBfIndex, boolean>;
   allowSameCandleConfirmation: boolean;
+  /**
+   * Open-interest confirmation per index: OFF, ADVISORY (the OI reading is recorded on the signal and
+   * in the journal, never blocks) or REQUIRED (an entry needs the reading to support it).
+   */
+  oiConfirmation: Record<PdlBfIndex, OiMode>;
+  /**
+   * Confirmation-candle quality. A close back above the level confirms only when the candle is green
+   * (close > open), is not a doji (body at least confirmMinBodyPct of its high-low range) and has good
+   * volume (at least confirmMinRelativeVolume × the average of the 5 candles before it; 0 = no volume
+   * check). A close above the level that fails keeps the setup waiting for a strong close.
+   */
+  confirmGreenCandle: boolean;
+  confirmMinBodyPct: number;
+  confirmMinRelativeVolume: number;
+  /** An OI change smaller than this percent counts as flat. */
+  oiMinChangePct: number;
   /** Quotes older than this suspend new entries. */
   maxQuoteAgeSeconds: number;
   ranking: PdlBfRanking;
@@ -106,6 +128,10 @@ export type PdlBfConfig = {
   minDelta: number;
   maxDelta: number;
 };
+export type PdlBfIndex = "NIFTY" | "BANKNIFTY" | "SENSEX";
+/** Whether a contract of this underlying may confirm on its breakdown candle. */
+export const sameCandleAllowed = (config: Pick<PdlBfConfig, "sameCandleConfirmation" | "allowSameCandleConfirmation">, underlying: string) =>
+  config.sameCandleConfirmation?.[underlying.toUpperCase() as PdlBfIndex] ?? config.allowSameCandleConfirmation;
 export type ScaleOut = { t1Points: number; t2Points: number; trailPoints: number };
 
 export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
@@ -137,7 +163,14 @@ export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
   entryStartMinutes: 9 * 60 + 15,
   entryEndMinutes: 15 * 60 + 30,
   minPreviousSessionCandles: 60,
+  sameCandleConfirmation: { NIFTY: true, BANKNIFTY: true, SENSEX: true },
   allowSameCandleConfirmation: true,
+  oiConfirmation: { NIFTY: "ADVISORY", BANKNIFTY: "ADVISORY", SENSEX: "ADVISORY" },
+  oiMinChangePct: 2,
+  confirmGreenCandle: true,
+  confirmMinBodyPct: 30,
+  // At least the average of the 5 candles before it (1.2 would have turned away both good green trades of Dec 3-4).
+  confirmMinRelativeVolume: 1,
   maxQuoteAgeSeconds: 90,
   ranking: "RELATIVE_VOLUME",
   slippagePct: 0.3,
@@ -154,6 +187,7 @@ export const DEFAULT_PDL_BF_CONFIG: PdlBfConfig = {
   maxDelta: 0.7,
 };
 
+const OI_MODES: OiMode[] = ["OFF", "ADVISORY", "REQUIRED"];
 const RANKINGS: PdlBfRanking[] = ["VOLUME", "RELATIVE_VOLUME", "SPREAD", "RECOVERY_STRENGTH", "BREAKDOWN_DEPTH", "RECOVERY_SPEED", "OPEN_INTEREST"];
 const PDL_BF_UNDERLYINGS = ["NIFTY", "BANKNIFTY", "SENSEX"];
 
@@ -178,6 +212,9 @@ export function pdlBfConfig(input: Partial<Record<keyof PdlBfConfig, unknown>> =
   const optionTypes = Array.isArray(raw.optionTypes) ? [...new Set(raw.optionTypes.map((item) => String(item).toUpperCase()).filter((item): item is "CE" | "PE" => item === "CE" || item === "PE"))] : d.optionTypes;
   const entryStartMinutes = hhmmToMinutes(raw.entryStartMinutes, d.entryStartMinutes);
   const entryEndMinutes = hhmmToMinutes(raw.entryEndMinutes, d.entryEndMinutes);
+  const legacySameCandle = bool(raw.allowSameCandleConfirmation, d.allowSameCandleConfirmation);
+  const savedSameCandle = raw.sameCandleConfirmation && typeof raw.sameCandleConfirmation === "object" ? raw.sameCandleConfirmation as Record<string, unknown> : null;
+  const sameCandleConfirmation = Object.fromEntries((["NIFTY", "BANKNIFTY", "SENSEX"] as const).map((index) => [index, bool(savedSameCandle?.[index], legacySameCandle)])) as Record<PdlBfIndex, boolean>;
   return {
     timeframeMinutes: [1, 3, 5, 15].includes(Number(raw.timeframeMinutes)) ? Number(raw.timeframeMinutes) : d.timeframeMinutes,
     riskReward: clampNum(raw.riskReward, 0.5, 10, d.riskReward),
@@ -204,7 +241,16 @@ export function pdlBfConfig(input: Partial<Record<keyof PdlBfConfig, unknown>> =
     entryStartMinutes: Math.min(entryStartMinutes, entryEndMinutes),
     entryEndMinutes: Math.max(entryStartMinutes, entryEndMinutes),
     minPreviousSessionCandles: Math.floor(clampNum(raw.minPreviousSessionCandles, 1, 400, d.minPreviousSessionCandles)),
-    allowSameCandleConfirmation: bool(raw.allowSameCandleConfirmation, d.allowSameCandleConfirmation),
+    sameCandleConfirmation,
+    allowSameCandleConfirmation: Object.values(sameCandleConfirmation).every(Boolean),
+    oiConfirmation: Object.fromEntries((["NIFTY", "BANKNIFTY", "SENSEX"] as const).map((index) => {
+      const saved = raw.oiConfirmation && typeof raw.oiConfirmation === "object" ? String((raw.oiConfirmation as Record<string, unknown>)[index] ?? "").toUpperCase() : "";
+      return [index, (OI_MODES as string[]).includes(saved) ? saved : d.oiConfirmation[index]];
+    })) as Record<PdlBfIndex, OiMode>,
+    oiMinChangePct: clampNum(raw.oiMinChangePct, 0.1, 50, d.oiMinChangePct),
+    confirmGreenCandle: bool(raw.confirmGreenCandle, d.confirmGreenCandle),
+    confirmMinBodyPct: clampNum(raw.confirmMinBodyPct, 0, 100, d.confirmMinBodyPct),
+    confirmMinRelativeVolume: clampNum(raw.confirmMinRelativeVolume, 0, 10, d.confirmMinRelativeVolume),
     maxQuoteAgeSeconds: clampNum(raw.maxQuoteAgeSeconds, 5, 3600, d.maxQuoteAgeSeconds),
     ranking: RANKINGS.includes(raw.ranking as PdlBfRanking) ? (raw.ranking as PdlBfRanking) : d.ranking,
     slippagePct: clampNum(raw.slippagePct, 0, 10, d.slippagePct),
@@ -238,7 +284,8 @@ export function normaliseCandles(candles: PdlBfCandle[]): PdlBfCandle[] {
     const time = candleMs(Number(candle.time));
     const [open, high, low, close] = [candle.open, candle.high, candle.low, candle.close].map(Number);
     if (![time, open, high, low, close].every(Number.isFinite) || time <= 0 || low <= 0 || high < low) continue;
-    byTime.set(time, { time, open, high, low, close, volume: Number.isFinite(Number(candle.volume)) ? Number(candle.volume) : 0 });
+    const oi = Number(candle.oi);
+    byTime.set(time, { time, open, high, low, close, volume: Number.isFinite(Number(candle.volume)) ? Number(candle.volume) : 0, ...(oi > 0 ? { oi } : {}) });
   }
   return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
@@ -352,6 +399,25 @@ export function recoveryMetrics(candle: PdlBfCandle, previous: PdlBfCandle[]): R
   };
 }
 
+// ---- confirmation-candle quality (a filter: green, not a doji, good volume) ---------------------
+export const VOLUME_LOOKBACK = 5;
+export type CandleQuality = { ok: boolean; green: boolean; bodyPct: number; relativeVolume: number | null; failures: string[] };
+/** `prior` = the candles before this one (any day), oldest first; the last VOLUME_LOOKBACK are averaged. */
+export function confirmationQuality(candle: PdlBfCandle, prior: PdlBfCandle[], config: Pick<PdlBfConfig, "confirmGreenCandle" | "confirmMinBodyPct" | "confirmMinRelativeVolume">): CandleQuality {
+  const range = candle.high - candle.low;
+  const body = candle.close - candle.open;
+  const green = body > 0;
+  const bodyPct = range > 0 ? (Math.abs(body) / range) * 100 : 0;
+  const window = prior.slice(-VOLUME_LOOKBACK);
+  const average = window.length ? window.reduce((sum, item) => sum + item.volume, 0) / window.length : 0;
+  const relativeVolume = average > 0 ? candle.volume / average : null;
+  const failures: string[] = [];
+  if (config.confirmGreenCandle && !green) failures.push(`not a green candle (O ${candle.open} C ${candle.close})`);
+  if (bodyPct < config.confirmMinBodyPct) failures.push(`doji / small body (${round2(bodyPct)}% of the range, min ${config.confirmMinBodyPct}%)`);
+  if (config.confirmMinRelativeVolume > 0 && relativeVolume !== null && relativeVolume < config.confirmMinRelativeVolume) failures.push(`low volume (${round2(relativeVolume)}× the ${window.length}-candle average, min ${config.confirmMinRelativeVolume}×)`);
+  return { ok: failures.length === 0, green, bodyPct: round2(bodyPct), relativeVolume: relativeVolume === null ? null : round2(relativeVolume), failures };
+}
+
 // ---- FR-03 / FR-04: the per-contract state machine ---------------------------------------------
 export type PdlBfContractInfo = {
   symbol: string;
@@ -450,7 +516,16 @@ export function evaluateContract(input: EvaluateInput): PdlBfSetup[] {
   const intervalMs = config.timeframeMinutes * 60_000;
   const today = levels.tradingDate;
   // A 4H level is watched from the start of its own 4H window.
-  const candles = normaliseCandles(input.candles).filter((candle) => istDateOf(candle.time) === today && candle.time >= reference.from);
+  const all = normaliseCandles(input.candles);
+  const candles = all.filter((candle) => istDateOf(candle.time) === today && candle.time >= reference.from);
+  // The candles before a given one (any day: the 09:15 candle compares with the previous session's last).
+  const position = new Map(all.map((candle, index) => [candle.time, index]));
+  const priorOf = (candle: PdlBfCandle) => { const at = position.get(candle.time) ?? 0; return all.slice(Math.max(0, at - VOLUME_LOOKBACK), at); };
+  /** A close above the level that is not a strong candle: why, for the setup's event log. */
+  const weakClose = (candle: PdlBfCandle) => {
+    const quality = confirmationQuality(candle, priorOf(candle), config);
+    return quality.ok ? null : `${istTimeLabel(candle.time)} candle closed ₹${round2(candle.close)} above ${name} ₹${pdl} but is not a strong confirmation: ${quality.failures.join("; ")}`;
+  };
   // FR-04: only fully completed candles. A candle is complete once its interval has ended.
   const completed = candles.filter((candle) => candle.time + intervalMs <= now);
   const setups: PdlBfSetup[] = [];
@@ -495,11 +570,12 @@ export function evaluateContract(input: EvaluateInput): PdlBfSetup[] {
           note(setup, end, "INVALIDATED", setup.invalidationReason);
           armed = candle.close > pdl;
           if (!finish(end)) break;
-        } else if (config.allowSameCandleConfirmation && candle.close > pdl) {
+        } else if (sameCandleAllowed(config, contract.underlying) && candle.close > pdl && !weakClose(candle)) {
           // The breach happened intrabar, earlier than this candle's completed close above PDL.
-          confirm(setup, candle, completed.slice(0, index), 0, end, intervalMs, config);
+          confirm(setup, candle, priorOf(candle), 0, end, intervalMs, config);
         } else {
-          note(setup, end, "WAITING_FOR_RECOVERY", `Waiting for a completed ${config.timeframeMinutes}-minute close above ₹${pdl}`);
+          const weak = sameCandleAllowed(config, contract.underlying) && candle.close > pdl ? weakClose(candle) : null;
+          note(setup, end, "WAITING_FOR_RECOVERY", `${weak ? `${weak}. ` : ""}Waiting for a completed ${config.timeframeMinutes}-minute green close above ₹${pdl}`);
         }
         continue;
       }
@@ -512,11 +588,16 @@ export function evaluateContract(input: EvaluateInput): PdlBfSetup[] {
       if ((setup.breakdownDepthPct ?? 0) > config.maxBreakdownDepthPct) {
         setup.invalidationReason = `BREAKDOWN_TOO_DEEP: premium fell ${setup.breakdownDepthPct}% below ${name} (max ${config.maxBreakdownDepthPct}%)`;
         note(setup, end, "INVALIDATED", setup.invalidationReason);
-      } else if (candle.close > pdl) {
-        confirm(setup, candle, completed.slice(0, index), elapsed, end, intervalMs, config);
-      } else if (config.setupTimeoutCandles > 0 && elapsed >= config.setupTimeoutCandles) {
-        setup.invalidationReason = `SETUP_TIMEOUT: no close above ${name} within ${config.setupTimeoutCandles} candles of the breakdown`;
-        note(setup, end, "INVALIDATED", setup.invalidationReason);
+      } else {
+        const weak = candle.close > pdl ? weakClose(candle) : null;
+        if (candle.close > pdl && !weak) confirm(setup, candle, priorOf(candle), elapsed, end, intervalMs, config);
+        else {
+          if (weak) note(setup, end, "WAITING_FOR_RECOVERY", `${weak}. Waiting for a strong close`);
+          if (config.setupTimeoutCandles > 0 && elapsed >= config.setupTimeoutCandles) {
+            setup.invalidationReason = `SETUP_TIMEOUT: no strong close above ${name} within ${config.setupTimeoutCandles} candles of the breakdown`;
+            note(setup, end, "INVALIDATED", setup.invalidationReason);
+          }
+        }
       }
       if ((setup.state as PdlBfState) === "INVALIDATED") { armed = false; if (!finish(end)) break; }
       continue;

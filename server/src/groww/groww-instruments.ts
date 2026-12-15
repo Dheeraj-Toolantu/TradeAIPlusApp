@@ -1,3 +1,4 @@
+import { growwFetch } from "./http";
 export const GROWW_INSTRUMENT_CSV_URL = "https://growwapi-assets.groww.in/instruments/instrument.csv";
 
 export type GrowwInstrument = {
@@ -118,8 +119,8 @@ type CatalogCache = { key: string; at: number; day: string; promise: Promise<Gro
 const catalogGlobal = globalThis as typeof globalThis & { __tradepulseGrowwCatalog?: CatalogCache };
 const istDay = (now: number) => new Date(now + 330 * 60_000).toISOString().slice(0, 10);
 
-export async function loadGrowwInstrumentCatalog(fetcher: typeof fetch = fetch, url = process.env.GROWW_INSTRUMENTS_URL ?? GROWW_INSTRUMENT_CSV_URL): Promise<GrowwInstrumentCatalog> {
-  if (fetcher !== fetch) return downloadCatalog(fetcher, url); // injected fetchers (tests) are never cached
+export async function loadGrowwInstrumentCatalog(fetcher: typeof fetch = growwFetch, url = process.env.GROWW_INSTRUMENTS_URL ?? GROWW_INSTRUMENT_CSV_URL): Promise<GrowwInstrumentCatalog> {
+  if (fetcher !== growwFetch) return downloadCatalog(fetcher, url); // injected fetchers (tests) are never cached
   const now = Date.now();
   const cached = catalogGlobal.__tradepulseGrowwCatalog;
   if (cached && cached.key === url && cached.day === istDay(now) && now - cached.at < CATALOG_TTL_MS) return cached.promise;

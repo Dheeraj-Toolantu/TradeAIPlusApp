@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TradeAI+ PDL-BF</string>
+    <string name="title_activity_main">TradeAI+ PDL-BF</string>
+    <string name="package_name">in.tradeaiplus.pdlbf</string>
+    <string name="custom_url_scheme">in.tradeaiplus.pdlbf</string>
+</resources>

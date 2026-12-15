@@ -33,7 +33,7 @@ const SQUARE_OFF_MINUTES = 15 * 60 + 30;
 
 type Signal = { setup: PdlBfSetup; entryCandle: PdlBfCandle; candles: PdlBfCandle[]; item: BacktestContract };
 
-function simulateExit(candles: PdlBfCandle[], from: number, entry: number, stop: number, target: number, slip: number, intervalMs: number) {
+export function simulateExit(candles: PdlBfCandle[], from: number, entry: number, stop: number, target: number, slip: number, intervalMs: number) {
   let high = entry; let low = entry;
   for (let index = from; index < candles.length; index += 1) {
     const candle = candles[index];

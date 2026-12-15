@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ago, type Dashboard, type PdlBfConfig } from "../api";
-import { Switch } from "../components/ui";
+import { ago, api, istDateTime, nativeApp, serverUrl, type Dashboard, type OiMode, type PdlBfConfig } from "../api";
+import { Icon, Switch } from "../components/ui";
+import { notificationsSupported, notifySetting, requestNotificationPermission } from "../notify";
+import { extractGrowwFields, extractToken, pasteText, readTextFromImage, textScanSupported, valueFromText } from "../scan";
 
 const INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"] as const;
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
@@ -10,13 +12,19 @@ type NumKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends number ? K : ne
 type BoolKey = { [K in keyof PdlBfConfig]: PdlBfConfig[K] extends boolean ? K : never }[keyof PdlBfConfig];
 
 /** Every PDL-BF parameter, changeable without code (saved to settings/pdlBfConfig, shared with TradePlusAI). */
-export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean }) {
+export function SettingsTab({ data, onSave, saving, onAuto, autoBusy, onAutoScan, onLock, onChangeServer, onTakeOver, onCredentials, onAccessCode, busy }: { data: Dashboard; onSave: (config: Partial<PdlBfConfig>) => Promise<boolean>; saving: boolean; onAuto: (enabled: boolean) => void; autoBusy: boolean; onAutoScan: (enabled: boolean) => void; onLock: () => void; onChangeServer: () => void; onTakeOver: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
   const [draft, setDraft] = useState<PdlBfConfig>(data.config);
   const serverConfig = JSON.stringify(data.config);
   const dirty = useMemo(() => JSON.stringify(draft) !== serverConfig, [draft, serverConfig]);
   // Follow server changes while nothing is being edited.
   useEffect(() => { if (!dirty) setDraft(JSON.parse(serverConfig) as PdlBfConfig); }, [serverConfig]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const viewer = data.engine !== "on" && !nativeApp;
+  const [notifyOn, setNotifyOn] = useState(notifySetting.get());
+  const toggleNotify = async (next: boolean) => {
+    if (next && !(await requestNotificationPermission())) { setNotifyOn(false); notifySetting.set(false); window.alert("Notifications are blocked for this app. Allow them in the phone's settings."); return; }
+    notifySetting.set(next); setNotifyOn(next);
+  };
   const set = <K extends keyof PdlBfConfig>(key: K, value: PdlBfConfig[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const numberField = (key: NumKey, label: string, hint?: string, step = 1) => (
     <Field label={label} hint={hint}>
@@ -37,25 +45,40 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: 
 
       <Group title="Trading">
         <Field
-          label="Enable trading"
-          hint={data.engine !== "on" ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+          label={`Auto-scan (every ${(data.autoTrader.autoScanEveryMs ?? 5000) / 1000} s)`}
+          hint={viewer ? "Viewer mode: scanning is done by the trading engine" : data.autoTrader.autoScan ? `On: every index is scanned by itself in market hours${data.autoTrader.lastAutoScanAt ? ` · last ${ago(data.autoTrader.lastAutoScanAt)}` : ""}` : "Off: the scanner refreshes while you look, and every minute when auto-enter is on"}
         >
-          <Switch on={data.autoTrader.enabled} disabled={data.engine !== "on" || autoBusy} label="Enable trading" onChange={onAuto} />
+          <Switch on={Boolean(data.autoTrader.autoScan)} disabled={viewer || busy === "autoScan"} label="Auto-scan" onChange={onAutoScan} />
         </Field>
+        <Field
+          label="Auto-enter (place trades)"
+          hint={viewer ? "Viewer mode: trading is controlled by the TradePlusAI engine" : data.autoTrader.enabled ? `On: confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")})` : "Off: setups are scanned and shown, not placed. Open positions are still managed."}
+        >
+          <Switch on={data.autoTrader.enabled} disabled={viewer || autoBusy} label="Auto-enter" onChange={onAuto} />
+        </Field>
+        {notificationsSupported() && (
+          <Field label="Notifications" hint="When a setup is ready and when a trade is placed (this device)">
+            <Switch on={notifyOn} label="Notifications" onChange={(next) => void toggleNotify(next)} />
+          </Field>
+        )}
       </Group>
+
+      <Connections data={data} onLock={onLock} onCredentials={onCredentials} onAccessCode={onAccessCode} busy={busy} />
 
       <div className="card strategy-text">
         <b style={{ color: "var(--text)" }}>PDL-BF · Previous Day / 4H Low Breakdown Failure</b>
         <ul>
           <li>Each option contract's own lows: the previous-day low (PDL, target 1:{draft.riskReward}) and the previous 4-hour candle's low (4H candles 09:15-13:15 and 13:15-15:30, target 1:{draft.fourHourRiskReward}).</li>
-          <li>A breach below the level → wait (no entry) → BUY on the next candle after a completed candle closes back above it. SL = the confirmation candle's low.</li>
+          <li>A breach below the level → wait (no entry) → BUY on the next candle after a completed candle closes back above it{draft.confirmGreenCandle || draft.confirmMinBodyPct > 0 || draft.confirmMinRelativeVolume > 0 ? ` as a strong candle (${[draft.confirmGreenCandle && "green", draft.confirmMinBodyPct > 0 && `body ≥ ${draft.confirmMinBodyPct}% of its range, no doji`, draft.confirmMinRelativeVolume > 0 && `volume ≥ ${draft.confirmMinRelativeVolume}× the last 5 candles`].filter(Boolean).join(", ")})` : ""}. SL = the confirmation candle's low.</li>
           <li>Two trades on one strike: trade 1 = {draft.trade1Lots} lot on a 5m close back above the level (R:R target); trade 2 = {draft.trade2Lots} lots on a 1m close: 1 lot at +T1 points (stop → breakeven), 1 lot at +T2 or breakeven, the last lot trailed, never below breakeven.</li>
           <li>Strike = the confirmed one with the best delta / gamma / theta, one per index; {draft.indexMode === "FIRST_CONFIRMED" ? "only the index that confirms first trades until its trades exit" : "every index trades"}. Entries {hhmm(draft.entryStartMinutes)}-{hhmm(draft.entryEndMinutes)} IST, square-off 15:30.</li>
         </ul>
       </div>
 
       <Group title="Engine">
-        <Field label="Trading engine" hint={data.engine === "on" ? "This server scans, places and manages exits" : "Viewer of the shared database"}><span className={`chip ${data.engine === "on" ? "up" : ""}`}>{data.engine === "on" ? "ON" : "VIEWER"}</span></Field>
+        {nativeApp && <EngineDevice data={data} onTakeOver={onTakeOver} busy={busy === "takeOver"} />}
+        {!nativeApp && <Field label="Server" hint={serverUrl.get() ? serverUrl.get().replace(/^https?:\/\//, "") : "This site"}><button className="btn sm" onClick={onChangeServer}>Change</button></Field>}
+        <Field label="Trading engine" hint={nativeApp ? (data.engine === "on" ? "This phone scans, places and manages exits while the app is open" : "Another phone is trading; this one shows the same data") : data.engine === "on" ? "This server scans, places and manages exits" : "Viewer of the shared database"}><span className={`chip ${data.engine === "on" ? "up" : ""}`}>{data.engine === "on" ? "ON" : "VIEWER"}</span></Field>
         <Field label="Groww market data" hint="Option chain, candles and quotes"><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not configured"}</span></Field>
         <Field label="Exit monitor" hint={data.monitor.lastError ?? `Last check ${ago(data.monitor.lastTickAt)}`}><span className={`chip ${data.monitor.running ? "up" : ""}`}>{data.monitor.running ? "Running" : "Stopped"}</span></Field>
         <Field label="Database" hint="Firestore: pdlBfJournal, pdlBfSignals, orders"><span className="chip info">Shared</span></Field>
@@ -68,7 +91,34 @@ export function SettingsTab({ data, onSave, saving, onAuto, autoBusy }: { data: 
         <Field label="Confirmation timeframe" hint="Trade 1 candle (the strategy is defined on 5m)">
           <select value={draft.timeframeMinutes} onChange={(event) => set("timeframeMinutes", Number(event.target.value))}>{[1, 3, 5, 15].map((value) => <option key={value} value={value}>{value} min</option>)}</select>
         </Field>
-        {boolField("allowSameCandleConfirmation", "Same-candle confirmation", "A candle that dips below and closes back above confirms itself")}
+        {INDICES.map((index) => (
+          <Field key={index} label={`Same-candle confirmation · ${index === "BANKNIFTY" ? "BANK NIFTY" : index}`} hint="A candle that dips below the level and closes back above it confirms itself; off = wait for the next candle's close">
+            <Switch on={draft.sameCandleConfirmation[index]} label={`Same-candle confirmation ${index}`} onChange={(next) => set("sameCandleConfirmation", { ...draft.sameCandleConfirmation, [index]: next })} />
+          </Field>
+        ))}
+      </Group>
+
+      <Group title="Confirmation candle">
+        {boolField("confirmGreenCandle", "Green candle only", "The candle that closes back above the level must close above its open")}
+        {numberField("confirmMinBodyPct", "Min body (% of range)", "No doji: the body must be at least this share of the candle's high-low range", 5)}
+        {numberField("confirmMinRelativeVolume", "Min volume (× avg)", "Volume vs the average of the 5 candles before it; 0 = no volume check", 0.1)}
+        <div className="small muted" style={{ padding: "10px 16px" }}>
+          A close above the level that fails any of these does not confirm: the setup keeps waiting for a strong close (the Signals log says why). Applies to trade 1 (5m) and trade 2 (1m), both levels, and the backtest.
+        </div>
+      </Group>
+
+      <Group title="Open interest (OI) confirmation">
+        {INDICES.map((index) => (
+          <Field key={index} label={`OI · ${index === "BANKNIFTY" ? "BANK NIFTY" : index}`} hint="Advisory: record the OI reading on signals and trades, never block. Required: enter only when OI supports it">
+            <select value={draft.oiConfirmation[index]} onChange={(event) => set("oiConfirmation", { ...draft.oiConfirmation, [index]: event.target.value as OiMode })}>
+              <option value="OFF">Off</option><option value="ADVISORY">Advisory</option><option value="REQUIRED">Required</option>
+            </select>
+          </Field>
+        ))}
+        {numberField("oiMinChangePct", "Min OI change (%)", "Smaller OI changes count as flat", 0.5)}
+        <div className="small muted" style={{ padding: "10px 16px" }}>
+          From the breakdown to the confirmation close: price up with OI down = short covering (trapped sellers buying back, strongest); OI up = long buildup; OI up in the dip and still up = writers still adding (against). The opposite option at the same strike should see writers adding while its price falls; if both premiums rise it is an IV spike (against). Journal → Performance shows the win rate by OI reading.
+        </div>
       </Group>
 
       <Group title="Trades & indices">
@@ -147,4 +197,169 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 function ScaleRow({ index, value, onChange }: { index: string; value: { t1Points: number; t2Points: number; trailPoints: number }; onChange: (next: { t1Points: number; t2Points: number; trailPoints: number }) => void }) {
   const input = (key: keyof typeof value) => <input type="number" inputMode="decimal" aria-label={`${index} ${key}`} value={value[key]} onChange={(event) => onChange({ ...value, [key]: Number(event.target.value) })} />;
   return <><b>{index === "BANKNIFTY" ? "BANK" : index}</b>{input("t1Points")}{input("t2Points")}{input("trailPoints")}</>;
+}
+
+/** Groww API key / secret and the app access code, entered here (never shown again once saved). */
+function Connections({ data, onLock, onCredentials, onAccessCode, busy }: { data: Dashboard; onLock: () => void; onCredentials: (payload: Record<string, unknown>) => Promise<boolean>; onAccessCode: (code: string) => Promise<boolean>; busy: string | null }) {
+  const { groww, accessCode } = data.credentials;
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [code, setCode] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [codeProblem, setCodeProblem] = useState("");
+  const growwHint = groww.source === "app" ? `Saved in the app (key …${groww.keyHint ?? ""})${groww.updatedAt ? ` · ${istDateTime(groww.updatedAt)}` : ""}`
+    : groww.source === "device" ? `Saved on this phone only (key …${groww.keyHint ?? ""})`
+    : groww.source === "server" ? "Set on the server; saving here replaces it" : nativeApp ? "Needed for the option chain, candles and quotes; kept on this phone" : "Needed for the option chain, candles and quotes";
+  const [token, setToken] = useState("");
+  const [shown, setShown] = useState<Record<"token" | "key" | "secret", boolean>>({ token: false, key: false, secret: false });
+  /** Eye: show / hide what is typed. In the Android app an empty field first loads the saved value (it lives on this phone). */
+  const toggleShow = async (field: "token" | "key" | "secret") => {
+    const next = !shown[field];
+    if (next && nativeApp && ((field === "token" && !token && groww.hasToken) || (field !== "token" && !(field === "key" ? apiKey : apiSecret) && groww.hasKey))) {
+      try {
+        const { groww: saved } = await api.action<{ groww: { accessToken: string; apiKey: string; apiSecret: string } }>("revealGroww");
+        if (field === "token") setToken(saved.accessToken); else if (field === "key") setApiKey(saved.apiKey); else setApiSecret(saved.apiSecret);
+      } catch { /* show the (empty) field anyway */ }
+    }
+    setShown((current) => ({ ...current, [field]: next }));
+  };
+  const eye = (field: "token" | "key" | "secret", label: string) => (
+    <button className="btn sm eye-btn" type="button" aria-label={`${shown[field] ? "Hide" : "Show"} ${label}`} aria-pressed={shown[field]} onClick={() => void toggleShow(field)}>{shown[field] ? Icon.eyeOff : Icon.eye}</button>
+  );
+  const [tokenNote, setTokenNote] = useState("");
+  const [scanFor, setScanFor] = useState<"token" | "key" | "secret" | null>(null);
+  const [reading, setReading] = useState(false);
+  const LABEL = { token: "GROWW_ACCESS_TOKEN", key: "GROWW_API_KEY", secret: "GROWW_API_SECRET" } as const;
+  /**
+   * Fills from read or pasted text. Text naming several values (GROWW_API_KEY: …, JSON, NAME=value)
+   * fills every field it names at once; otherwise the value goes into the field whose Scan / Paste was tapped.
+   */
+  const fillFrom = (field: "token" | "key" | "secret", text: string | null) => {
+    if (!text) return;
+    const named = extractGrowwFields(text);
+    const filled: string[] = [];
+    if (named.accessToken) { setToken(named.accessToken); filled.push(LABEL.token); }
+    if (named.apiKey) { setApiKey(named.apiKey); filled.push(LABEL.key); }
+    if (named.apiSecret) { setApiSecret(named.apiSecret); filled.push(LABEL.secret); }
+    if (!filled.length) {
+      const value = valueFromText(field, text) || (field === "token" ? extractToken(text) : text.trim());
+      if (!value) return setTokenNote("No value found in that text.");
+      if (field === "token") setToken(value); else if (field === "key") setApiKey(value); else setApiSecret(value);
+      filled.push(LABEL[field]);
+    }
+    setTokenNote(`Filled ${filled.join(", ")}. Check with the eye, then tap Save.`);
+  };
+  const readText = async (field: "token" | "key" | "secret", source: "camera" | "photos") => {
+    setScanFor(null); setTokenNote(""); setReading(true);
+    try {
+      const text = await readTextFromImage(source);
+      if (text) fillFrom(field, text);
+    } catch (error) { setTokenNote(error instanceof Error ? `Could not read the text: ${error.message}` : "Could not read the text"); }
+    finally { setReading(false); }
+  };
+  const paste = async (field: "token" | "key" | "secret") => {
+    try { fillFrom(field, await pasteText()); } catch { setTokenNote("Could not read the clipboard. Long-press the field and paste instead."); }
+  };
+  const scanButton = (field: "token" | "key" | "secret") => textScanSupported() && (
+    <button className="btn sm eye-btn" type="button" disabled={reading} aria-label={`Scan ${LABEL[field]}`} title="Read the text with the camera" onClick={() => { setTokenNote(""); setScanFor(field); }}>{Icon.scanText}</button>
+  );
+  const pasteButton = (field: "token" | "key" | "secret") => (
+    <button className="btn sm eye-btn" type="button" aria-label={`Paste ${LABEL[field]}`} title="Paste" onClick={() => void paste(field)}>{Icon.paste}</button>
+  );
+  const saveGroww = async () => {
+    const payload: Record<string, unknown> = {};
+    if (apiKey.trim() || apiSecret.trim()) Object.assign(payload, { apiKey: apiKey.trim(), apiSecret: apiSecret.trim() });
+    if (token.trim()) payload.accessToken = token.trim();
+    if (await onCredentials(payload)) { setApiKey(""); setApiSecret(""); setToken(""); setTokenNote(""); setShown({ token: false, key: false, secret: false }); }
+  };
+  // All three are used together. Once saved, any one can be replaced on its own (e.g. the daily token);
+  // the key and secret always go together.
+  const savedAll = Boolean(groww.hasToken && groww.hasKey);
+  const pairOk = Boolean(apiKey.trim()) === Boolean(apiSecret.trim());
+  const canSaveGroww = pairOk && (savedAll ? Boolean(token.trim() || apiKey.trim()) : Boolean(token.trim() && apiKey.trim() && apiSecret.trim()));
+  const tokenState = groww.tokenExpiresAt ? (groww.tokenExpiresAt > Date.now() ? `access token valid until ${istDateTime(new Date(groww.tokenExpiresAt).toISOString())} IST` : "access token EXPIRED") : groww.hasToken ? "access token saved" : null;
+  const saveCode = async () => {
+    if (code.trim().length < 6) return setCodeProblem("Use at least 6 characters.");
+    if (code.trim() !== repeat.trim()) return setCodeProblem("The two codes do not match.");
+    if (await onAccessCode(code.trim())) { setCode(""); setRepeat(""); }
+  };
+  return (
+    <Group title="Connections & security">
+      <Field label="Groww API" hint={growwHint}><span className={`chip ${data.groww ? "up" : "warn"}`}>{data.groww ? "Connected" : "Not set"}</span></Field>
+      <div className="cred">
+        <label className="cred-label" htmlFor="groww-token">GROWW_ACCESS_TOKEN</label>
+        <div className="cred-row">
+          <input id="groww-token" type={shown.token ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={groww.hasToken ? "Saved · enter a new token to replace" : "Access token"} aria-label="GROWW_ACCESS_TOKEN" value={token} onChange={(event) => { setToken(event.target.value); setTokenNote(""); }} />
+          {eye("token", "GROWW_ACCESS_TOKEN")}
+          {scanButton("token")}
+          {pasteButton("token")}
+        </div>
+        <label className="cred-label" htmlFor="groww-key">GROWW_API_KEY</label>
+        <div className="cred-row">
+          <input id="groww-key" type={shown.key ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API key"} aria-label="GROWW_API_KEY" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+          {eye("key", "GROWW_API_KEY")}
+          {scanButton("key")}
+          {pasteButton("key")}
+        </div>
+        <label className="cred-label" htmlFor="groww-secret">GROWW_API_SECRET</label>
+        <div className="cred-row">
+          <input id="groww-secret" type={shown.secret ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={groww.hasKey ? "Saved · enter to replace" : "API secret"} aria-label="GROWW_API_SECRET" value={apiSecret} onChange={(event) => setApiSecret(event.target.value)} />
+          {eye("secret", "GROWW_API_SECRET")}
+          {scanButton("secret")}
+          {pasteButton("secret")}
+        </div>
+        {(tokenNote || tokenState) && <small className={(tokenNote && !tokenNote.startsWith("Filled")) || (!tokenNote && /EXPIRED/.test(tokenState ?? "")) ? "warn-text" : "muted small"}>{tokenNote || `Saved: ${tokenState}${groww.hasKey ? " · GROWW_API_KEY + SECRET renew it" : ""}`}</small>}
+        {!groww.canSave && <small className="warn-text">The server has no encryption key (SETTINGS_KEY), so credentials cannot be saved here. Re-run deploy.sh.</small>}
+        <div className="cred-actions">
+          {(groww.source === "app" || groww.source === "device") && <button className="btn sm" disabled={busy === "credentials"} onClick={() => { if (window.confirm("Remove the saved Groww credentials?")) void onCredentials({ clear: true }); }}>Remove</button>}
+          <button className="btn sm primary" disabled={!canSaveGroww || !groww.canSave || busy === "credentials"} onClick={() => void saveGroww()}>{busy === "credentials" ? "Saving…" : "Save Groww"}</button>
+        </div>
+      </div>
+      {!nativeApp && <>
+      <Field label="Access code (tradeai-access-code)" hint={accessCode.source === "server" ? "Set on the server (APP_ACCESS_CODE)" : accessCode.set ? `Required to open the app${accessCode.updatedAt ? ` · changed ${istDateTime(accessCode.updatedAt)}` : ""}` : "Not set: anyone who can reach this server can use it"}>
+        <span className={`chip ${accessCode.set ? "up" : "warn"}`}>{accessCode.set ? "On" : "Off"}</span>
+      </Field>
+      {accessCode.source !== "server" && (
+        <div className="cred">
+          <input type="password" autoComplete="new-password" placeholder={accessCode.set ? "New access code" : "Access code (6+ characters)"} aria-label="New access code" value={code} onChange={(event) => { setCode(event.target.value); setCodeProblem(""); }} />
+          <input type="password" autoComplete="new-password" placeholder="Repeat the access code" aria-label="Repeat the access code" value={repeat} onChange={(event) => { setRepeat(event.target.value); setCodeProblem(""); }} />
+          {codeProblem && <small className="warn-text">{codeProblem}</small>}
+          <div className="cred-actions">
+            <button className="btn sm primary" disabled={!code.trim() || busy === "accessCode"} onClick={() => void saveCode()}>{busy === "accessCode" ? "Saving…" : accessCode.set ? "Change access code" : "Set access code"}</button>
+          </div>
+        </div>
+      )}
+      {accessCode.set && <Field label="This device" hint="Forget the access code here; the app asks for it again"><button className="btn sm" onClick={onLock}>Lock</button></Field>}
+      </>}
+      {scanFor && (
+        <div className="sheet-backdrop" onClick={() => setScanFor(null)}>
+          <div className="sheet" role="dialog" aria-modal="true" aria-label="Read text" onClick={(event) => event.stopPropagation()}>
+            <div className="grab" />
+            <h3>Read {LABEL[scanFor]} from text</h3>
+            <p>Take a photo of the screen or paper showing it, or pick a screenshot (sharpest). If the text also shows the other values with their names, they are filled too. Check the result with the eye before saving.</p>
+            <div className="actions" style={{ flexDirection: "column" }}>
+              <button className="btn primary block" onClick={() => void readText(scanFor, "camera")}>Take a photo</button>
+              <button className="btn block" onClick={() => void readText(scanFor, "photos")}>Choose a screenshot</button>
+              <button className="btn ghost block" onClick={() => setScanFor(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {reading && <div className="toast">Reading the text…</div>}
+    </Group>
+  );
+}
+
+/** Android app: which phone is the trading engine (one at a time), with a take-over button. */
+function EngineDevice({ data, onTakeOver, busy }: { data: Dashboard; onTakeOver: () => void; busy: boolean }) {
+  const device = data.device;
+  if (!device) return null;
+  const hint = device.thisDevice ? "This phone places trades and manages exits. Keep the app open (the screen stays on while trading is enabled)."
+    : device.otherDevice ? `${device.otherDevice} is trading. This phone takes over automatically about a minute after that one closes the app.`
+    : device.lastError ? `Database not reachable: ${device.lastError}` : "Connecting…";
+  return (
+    <Field label="Engine phone" hint={hint}>
+      {device.thisDevice ? <span className="chip up">This phone</span> : <button className="btn sm" disabled={busy} onClick={() => { if (window.confirm("Make this phone the trading engine? The other phone stops trading.")) onTakeOver(); }}>Take over</button>}
+    </Field>
+  );
 }

@@ -1,0 +1,4 @@
+{
+  "projects": { "default": "tradepulseai-b7687" },
+  "targets": { "tradepulseai-b7687": { "hosting": { "app": ["tradeai-pdlbf"] } } }
+}

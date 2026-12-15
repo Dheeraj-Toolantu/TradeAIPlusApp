@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
-import { ago, istTime, num, pnlTone, signedInr, type Dashboard, type Position, type ScannerRow } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { ago, istTime, nativeApp, num, pnlTone, signedInr, type Dashboard, type Position, type ScannerRow } from "../api";
 import { PositionCard } from "../components/PositionCard";
-import { Empty, Icon, KV, LevelChip, StateChip, Switch, TypeChip, stateTone } from "../components/ui";
+import type { LiveStatus } from "../live";
+import { Empty, KV, LevelChip, StateChip, Switch, TypeChip, stateTone } from "../components/ui";
 
 type Filter = "ALL" | "ACTIVE" | "CONFIRMED" | "CE" | "PE";
 const ACTIVE = new Set(["BREAKDOWN_DETECTED", "WAITING_FOR_RECOVERY", "CONFIRMED", "ENTRY_PENDING", "POSITION_OPEN"]);
@@ -12,12 +13,22 @@ type Props = {
   index: string;
   setIndex: (index: string) => void;
   onAuto: (enabled: boolean) => void;
+  onAutoScan: (enabled: boolean) => void;
   onExit: (position: Position | "ALL") => void;
-  onScan: (index: string) => Promise<void>;
+  /** The real-time feed: the scanner updates by itself after every scan (no "Scan now"). */
+  live: LiveStatus;
   busy: string | null;
 };
 
-export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy }: Props) {
+/** Re-renders every second so "last scan 3s ago" keeps counting between pushes. */
+function useNow(everyMs = 1_000) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), everyMs); return () => clearInterval(timer); }, [everyMs]);
+  return now;
+}
+
+export function ScannerTab({ data, index, setIndex, onAuto, onAutoScan, onExit, live, busy }: Props) {
+  const now = useNow();
   const [filter, setFilter] = useState<Filter>("ALL");
   const [open, setOpen] = useState<string | null>(null);
   const { book, autoTrader } = data;
@@ -32,9 +43,9 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
 
   return (
     <>
-      {!data.groww && <div className="banner warn">⚠️ <span>Groww credentials are not configured on the server: the scanner needs the live option chain. Set <b>GROWW_API_KEY</b> / <b>GROWW_API_SECRET</b> (or <b>GROWW_ACCESS_TOKEN</b>).</span></div>}
+      {!data.groww && <div className="banner warn">⚠️ <span>Groww is not connected: the scanner needs the live option chain. Add your <b>Groww API key and secret</b> in <a href="#/settings" style={{ color: "inherit", fontWeight: 700 }}>Settings → Connections</a>.</span></div>}
       {data.safety && <div className="banner down">⛔ <span>{data.safety}. New entries are blocked; exits still run.</span></div>}
-      {!engine && <div className="banner info">ℹ️ <span>Viewer mode: this server reads the shared database; the TradePlusAI engine places and manages trades.</span></div>}
+      {!engine && <div className="banner info">ℹ️ <span>{nativeApp ? `Viewer: ${data.device?.otherDevice ?? "another phone"} is the trading engine. Settings → Engine phone to take over.` : "Viewer mode: this server reads the shared database; the TradePlusAI engine places and manages trades."}</span></div>}
 
       {/* Today's P&L */}
       <section className="hero" aria-label="Today's P&L">
@@ -55,14 +66,21 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
         </div>
       </section>
 
-      {/* Auto-execute */}
+      {/* Auto-scan + auto-enter */}
       <section className="card">
         <div className="toggle-row">
           <div className="text">
-            <div className="title">Auto-execute {autoTrader.enabled && <span className="chip up">ON</span>}</div>
-            <div className="desc">{autoTrader.enabled ? `Confirmed setups are placed on the paper Smart Scalper every minute (${data.config.underlyings.join(", ")}).` : "Off: setups are scanned and shown, not placed."}</div>
+            <div className="title">Auto-scan {autoTrader.autoScan && <span className="chip info">EVERY {(autoTrader.autoScanEveryMs ?? 5000) / 1000}S</span>}</div>
+            <div className="desc">{autoTrader.autoScan ? `Every index is scanned by itself in market hours, app open or not${autoTrader.lastAutoScanAt ? ` · last ${ago(autoTrader.lastAutoScanAt, now)}` : ""}.` : "Off: the scanner still updates live while the app is open."}</div>
           </div>
-          <Switch on={autoTrader.enabled} disabled={!engine || busy === "auto"} label="Auto-execute" onChange={onAuto} />
+          <Switch on={Boolean(autoTrader.autoScan)} disabled={(!engine && !nativeApp) || busy === "autoScan"} label="Auto-scan" onChange={onAutoScan} />
+        </div>
+        <div className="toggle-row" style={{ marginTop: 12 }}>
+          <div className="text">
+            <div className="title">Auto-enter {autoTrader.enabled && <span className="chip up">ON</span>}</div>
+            <div className="desc">{autoTrader.enabled ? `Confirmed setups are placed on the paper Smart Scalper (${data.config.underlyings.join(", ")}).` : "Off: setups are shown and notified, not placed."}</div>
+          </div>
+          <Switch on={autoTrader.enabled} disabled={(!engine && !nativeApp) || busy === "auto"} label="Auto-enter" onChange={onAuto} />
         </div>
         {lastEvent && <div className="event-line"><span className="t num">{istTime(lastEvent.at)}</span><span>{lastEvent.index !== "ALL" && <b>{lastEvent.index} · </b>}{lastEvent.text}</span></div>}
       </section>
@@ -81,9 +99,7 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
       {/* Scanner */}
       <div className="section-head">
         <h2>Scanner <span className="count">{rows.length}</span></h2>
-        <button className={`btn sm ${busy === `scan:${index}` ? "" : "ghost"}`} disabled={busy === `scan:${index}` || !data.groww} onClick={() => void onScan(index)}>
-          {busy === `scan:${index}` ? "Scanning…" : <>{Icon.refresh} Scan now</>}
-        </button>
+        <LiveBadge live={live} marketOpen={data.marketOpen} />
       </div>
       <div className="segmented">
         {data.config.underlyings.map((item) => {
@@ -92,7 +108,7 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
         })}
       </div>
       <div className="row-between small muted">
-        <span>Last scan {ago(data.lastScanAt[index])}</span>
+        <span>Last scan {ago(data.lastScanAt[index], now)}</span>
         <span>{counts.active} active · {counts.confirmed} confirmed</span>
       </div>
       <div className="filters" role="group" aria-label="Filter scanner rows">
@@ -108,6 +124,16 @@ export function ScannerTab({ data, index, setIndex, onAuto, onExit, onScan, busy
       {data.strikeSelection[index] && <div className="card tight small muted"><b className="flat">Strike selection · </b>{data.strikeSelection[index]}</div>}
     </>
   );
+}
+
+/** Replaces "Scan now": the scanner is pushed in real time while the socket is up. */
+function LiveBadge({ live, marketOpen }: { live: LiveStatus; marketOpen: boolean }) {
+  if (live === "live") {
+    return marketOpen
+      ? <span className="pill live" title="Updates arrive in real time after every scan"><span className="dot" />Live</span>
+      : <span className="pill closed" title="Connected: updates resume when the market opens"><span className="dot" />Live · market closed</span>;
+  }
+  return <span className="pill warn" title="Reconnecting to the live feed; the app refreshes every 10 s meanwhile"><span className="dot" />{live === "connecting" ? "Connecting…" : "Reconnecting…"}</span>;
 }
 
 function ScanRow({ row, open, onToggle }: { row: ScannerRow; open: boolean; onToggle: () => void }) {
